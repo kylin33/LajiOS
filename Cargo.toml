@@ -1,0 +1,10 @@
+[package]
+name = "lajios"
+version = "0.2.0"
+edition = "2024"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
