@@ -60,3 +60,17 @@ pub fn wait_for_event() {
         asm!("wfe", options(nomem, nostack));
     }
 }
+
+/// 解除本地 IRQ 屏蔽，开始响应外部中断
+pub fn enable_irq() {
+    unsafe {
+        asm!("msr daifclr, #2", options(nomem, nostack));
+    }
+}
+
+/// 挂起 CPU 等待中断（比忙等更省电，且 IRQ 会精准唤醒）
+pub fn wait_for_interrupt() {
+    unsafe {
+        asm!("wfi", options(nomem, nostack));
+    }
+}

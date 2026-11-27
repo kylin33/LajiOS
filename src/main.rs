@@ -3,27 +3,27 @@
 
 mod arch;
 mod console;
+mod gic;
 mod pl011;
 mod sync;
+mod timer;
 mod trap;
 
-use core::arch::asm;
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_main() -> ! {
     kprintln!("LajiOS AArch64 booted.");
     trap::init();
+    gic::init();
+    timer::init();
 
-    kprintln!("Triggering software breakpoint (brk #42)...");
-    unsafe {
-        asm!("brk #42", options(nomem, nostack));
-    }
-
-    kprintln!("Resumed cleanly after BRK exception!");
+    // 所有中断处理链就绪后，最后解除本地 IRQ 屏蔽
+    arch::enable_irq();
+    kprintln!("IRQs enabled. Waiting for timer ticks...");
 
     loop {
-        arch::wait_for_event();
+        arch::wait_for_interrupt();
     }
 }
 
@@ -31,6 +31,6 @@ pub extern "C" fn rust_main() -> ! {
 fn panic(info: &PanicInfo) -> ! {
     kprintln!("KERNEL PANIC: {}", info);
     loop {
-        arch::wait_for_event();
+        arch::wait_for_interrupt();
     }
 }

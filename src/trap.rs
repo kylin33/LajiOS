@@ -31,7 +31,7 @@ __exception_vectors:
     .balign 128
     b .Lel1h_sync_entry     // Sync (+0x200)
     .balign 128
-    b .Lunexpected_entry    // IRQ  (+0x280，第 3 步将接入 GICv3)
+    b .Lel1h_irq_entry    // IRQ  (+0x280，第 3 步将接入 GICv3)
     .balign 128
     b .Lunexpected_entry    // FIQ
     .balign 128
@@ -107,6 +107,13 @@ __exception_vectors:
     SAVE_CONTEXT
     mov x0, sp
     bl handle_sync_exception
+    RESTORE_CONTEXT
+    eret
+    
+.Lel1h_irq_entry:
+    SAVE_CONTEXT
+    mov x0, sp
+    bl handle_irq_exception
     RESTORE_CONTEXT
     eret
 
@@ -194,4 +201,15 @@ extern "C" fn handle_unexpected_exception(frame: &TrapFrame) -> ! {
         frame.spsr,
         read_esr_el1()
     );
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
+    if let Some(intid) = crate::gic::ack_irq() {
+        match intid {
+            crate::gic::TIMER_IRQ_ID => crate::timer::handle_irq(),
+            _ => kprintln!("[IRQ] Unhandled interrupt ID: {}", intid),
+        }
+        crate::gic::end_of_irq(intid);
+    }
 }
