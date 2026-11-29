@@ -4,6 +4,7 @@
 mod arch;
 mod console;
 mod gic;
+mod mm;
 mod pl011;
 mod sync;
 mod timer;
@@ -15,10 +16,10 @@ use core::panic::PanicInfo;
 pub extern "C" fn rust_main() -> ! {
     kprintln!("LajiOS AArch64 booted.");
     trap::init();
+    mm::init();
     gic::init();
     timer::init();
 
-    // 所有中断处理链就绪后，最后解除本地 IRQ 屏蔽
     arch::enable_irq();
     kprintln!("IRQs enabled. Waiting for timer ticks...");
 
