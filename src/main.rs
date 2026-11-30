@@ -9,52 +9,41 @@ mod gic;
 mod mm;
 mod pl011;
 mod sync;
+mod task;
 mod timer;
 mod trap;
 
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::vec::Vec;
 use core::panic::PanicInfo;
 
-fn test_heap() {
-    let (free_before, blocks_before) = mm::heap::stats();
-    kprintln!(
-        "[HEAP] before: free={} bytes, blocks={}",
-        free_before,
-        blocks_before
-    );
-
-    {
-        let b1 = Box::new(0x1122_3344_5566_7788u64);
-        let b2 = Box::new(0xDEAD_BEEF_CAFE_BABEu64);
-        let mut v = Vec::new();
-        for i in 0..100u32 {
-            v.push(i * i);
-        }
-        let s = format!("Heap works! b1={:#x}, v[99]={}", *b1, v[99]);
-        kprintln!("[HEAP] {}", s);
-
-        // 故意先释放夹在中间的 b1，制造一个独立空闲洞
-        drop(b1);
-        let (free_mid, blocks_mid) = mm::heap::stats();
-        kprintln!(
-            "[HEAP] mid (after dropping b1): free={} bytes, blocks={} (b2={:#x})",
-            free_mid,
-            blocks_mid,
-            *b2
-        );
+fn busy_delay() {
+    for _ in 0..8_000_000 {
+        core::hint::spin_loop();
     }
+}
 
-    // 离开作用域后所有对象自动 Drop，空闲块应完全合并回最初的 1 整块
-    let (free_after, blocks_after) = mm::heap::stats();
-    kprintln!(
-        "[HEAP] after:  free={} bytes, blocks={}",
-        free_after,
-        blocks_after
-    );
-    assert_eq!(free_before, free_after);
-    assert_eq!(blocks_after, 1);
+fn worker_a() {
+    let mut count = 0u64;
+    loop {
+        count += 1;
+        kprintln!("[Task A] tick={} iter={}", timer::ticks(), count);
+        busy_delay();
+    }
+}
+
+fn worker_b() {
+    let mut count = 0u64;
+    loop {
+        count += 1;
+        kprintln!("[Task B] tick={} iter={}", timer::ticks(), count);
+        busy_delay();
+    }
+}
+
+fn short_task_c() {
+    for i in 1..=3 {
+        kprintln!("[Task C] step {}/3 (yield)", i);
+        task::yield_now();
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -62,13 +51,19 @@ pub extern "C" fn rust_main() -> ! {
     kprintln!("LajiOS AArch64 booted.");
     trap::init();
     mm::init();
-    test_heap();
+    task::init();
+
+    task::spawn("worker-A", worker_a);
+    task::spawn("worker-B", worker_b);
+    task::spawn("short-C", short_task_c);
+
     gic::init();
     timer::init();
 
     arch::enable_irq();
-    kprintln!("IRQs enabled. Waiting for timer ticks...");
+    kprintln!("IRQs enabled. Starting preemptive multitasking...");
 
+    // 0 号主线程充当 idle 线程
     loop {
         arch::wait_for_interrupt();
     }

@@ -205,11 +205,21 @@ extern "C" fn handle_unexpected_exception(frame: &TrapFrame) -> ! {
 
 #[unsafe(no_mangle)]
 extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
+    let mut need_resched = false;
+
     if let Some(intid) = crate::gic::ack_irq() {
         match intid {
-            crate::gic::TIMER_IRQ_ID => crate::timer::handle_irq(),
+            crate::gic::TIMER_IRQ_ID => {
+                crate::timer::handle_irq();
+                need_resched = true;
+            }
             _ => kprintln!("[IRQ] Unhandled interrupt ID: {}", intid),
         }
+        // 必须在切换任务前通知 GIC 中断结束，否则后续时钟中断会被屏蔽
         crate::gic::end_of_irq(intid);
+    }
+
+    if need_resched {
+        crate::task::schedule();
     }
 }
