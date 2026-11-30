@@ -1,5 +1,6 @@
 pub mod addr;
 pub mod frame;
+pub mod heap;
 pub mod mmu;
 
 use crate::kprintln;
@@ -60,4 +61,18 @@ pub fn init() {
     // 5. 开启 MMU 与 Cache
     mmu::enable(l0_pa);
     kprintln!("MMU and Caches enabled!");
+
+    // 6. 分配 1 MiB (256 页) 连续物理内存作为内核堆
+    const HEAP_PAGES: usize = 256;
+    const HEAP_SIZE: usize = HEAP_PAGES * addr::PAGE_SIZE;
+    let heap_start = frame::alloc_contiguous(HEAP_PAGES)
+        .expect("OOM allocating kernel heap")
+        .as_usize();
+    heap::init(heap_start, HEAP_SIZE);
+    kprintln!(
+        "Kernel heap initialized: [{:#x}..{:#x}) ({} KiB)",
+        heap_start,
+        heap_start + HEAP_SIZE,
+        HEAP_SIZE / 1024
+    );
 }

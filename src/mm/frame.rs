@@ -29,6 +29,19 @@ impl BumpFrameAllocator {
         }
         Some(PhysAddr::new(addr))
     }
+
+    fn alloc_contiguous(&mut self, pages: usize) -> Option<PhysAddr> {
+        let total_size = pages.checked_mul(PAGE_SIZE)?;
+        if self.next.checked_add(total_size)? > self.end {
+            return None;
+        }
+        let addr = self.next;
+        self.next += total_size;
+        unsafe {
+            core::ptr::write_bytes(addr as *mut u8, 0, total_size);
+        }
+        Some(PhysAddr::new(addr))
+    }
 }
 
 static FRAME_ALLOCATOR: SpinLock<BumpFrameAllocator> =
@@ -40,4 +53,8 @@ pub fn init(start: PhysAddr, end: PhysAddr) {
 
 pub fn alloc_frame() -> Option<PhysAddr> {
     FRAME_ALLOCATOR.lock().alloc()
+}
+
+pub fn alloc_contiguous(pages: usize) -> Option<PhysAddr> {
+    FRAME_ALLOCATOR.lock().alloc_contiguous(pages)
 }
