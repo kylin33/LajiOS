@@ -16,3 +16,9 @@ src/
         ├── trap.rs    # 异常向量表 (VBAR_EL1) 与异常处理入口
         └── regs.rs    # 系统寄存器读写封装 (CurrentEL, DAIF, ESR_EL1 等)
 ```
+
+### 编译环境
+使用'aarch64-unknown-none-softfloat'
+```
+rustup target add aarch64-unknown-none-softfloat
+```
