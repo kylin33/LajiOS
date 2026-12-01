@@ -6,6 +6,11 @@ const GICR_SGI_BASE: usize = GICR_RD_BASE + 0x10000;
 
 // GICD 寄存器偏移
 const GICD_CTLR: usize = 0x0000;
+const GICD_IGROUPR: usize = 0x0080;
+const GICD_ISENABLER: usize = 0x0100;
+const GICD_IPRIORITYR: usize = 0x0400;
+const GICD_IGRPMODR: usize = 0x0D00;
+const GICD_IROUTER: usize = 0x6000;
 
 // GICR 寄存器偏移
 const GICR_WAKER: usize = 0x0014;
@@ -16,6 +21,7 @@ const GICR_IGRPMODR0: usize = 0x0D00;
 
 /// 非安全 EL1 物理定时器对应的私有外设中断号 (PPI 30)
 pub const TIMER_IRQ_ID: u32 = 30;
+pub const UART_IRQ_ID: u32 = 33;
 const SPURIOUS_IRQ_ID: u32 = 1023;
 
 #[inline]
@@ -54,6 +60,7 @@ pub fn init() {
 
     // 4. 使能定时器 PPI 30
     enable_ppi(TIMER_IRQ_ID);
+    enable_spi(UART_IRQ_ID);
 }
 
 /// 使能当前核心的私有外设中断 (INTID 0..31)
@@ -76,6 +83,35 @@ pub fn enable_ppi(intid: u32) {
 
         // 开启该中断使能位
         mmio_write(GICR_SGI_BASE + GICR_ISENABLER0, bit);
+    }
+}
+
+/// 使能全局共享外设中断 (SPI, INTID >= 32)，并路由到 Core 0
+pub fn enable_spi(intid: u32) {
+    assert!(intid >= 32);
+    let reg_idx = (intid / 32) as usize;
+    let bit = 1u32 << (intid % 32);
+
+    unsafe {
+        // 1. 配置为 Non-Secure Group 1
+        let grp_addr = GICD_BASE + GICD_IGROUPR + reg_idx * 4;
+        mmio_write(grp_addr, mmio_read(grp_addr) | bit);
+
+        let mod_addr = GICD_BASE + GICD_IGRPMODR + reg_idx * 4;
+        mmio_write(mod_addr, mmio_read(mod_addr) & !bit);
+
+        // 2. 设置优先级 0x80
+        let prio_addr = GICD_BASE + GICD_IPRIORITYR + ((intid as usize) & !3);
+        let shift = (intid & 3) * 8;
+        let prio = mmio_read(prio_addr) & !(0xFF << shift);
+        mmio_write(prio_addr, prio | (0x80 << shift));
+
+        // 3. 路由到 Core 0 (Affinity 0.0.0.0, 64 位寄存器)
+        let router_addr = GICD_BASE + GICD_IROUTER + (intid as usize) * 8;
+        (router_addr as *mut u64).write_volatile(0);
+
+        // 4. 开启使能位
+        mmio_write(GICD_BASE + GICD_ISENABLER + reg_idx * 4, bit);
     }
 }
 

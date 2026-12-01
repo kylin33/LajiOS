@@ -213,6 +213,9 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
                 crate::timer::handle_irq();
                 need_resched = true;
             }
+            crate::gic::UART_IRQ_ID => {
+                crate::pl011::handle_irq();
+            }
             _ => kprintln!("[IRQ] Unhandled interrupt ID: {}", intid),
         }
         // 必须在切换任务前通知 GIC 中断结束，否则后续时钟中断会被屏蔽

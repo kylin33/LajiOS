@@ -1,6 +1,22 @@
+use alloc::collections::VecDeque;
 use core::fmt::{self, Write};
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+
+use crate::sync::SpinLock;
 
 pub const PL011_BASE: usize = 0x0900_0000;
+
+const UART_DR: usize = 0x00;
+const UART_FR: usize = 0x18;
+const UART_CR: usize = 0x30;
+const UART_IMSC: usize = 0x38;
+const UART_ICR: usize = 0x44;
+
+const FR_RXFE: u32 = 1 << 4; // Receive FIFO empty
+const FR_TXFF: u32 = 1 << 5; // Transmit FIFO full
+const INT_RX_AND_RT: u32 = (1 << 4) | (1 << 6); // 接收中断 (RXIM) + 接收超时中断 (RTIM)
 
 pub struct Pl011Uart {
     base: usize,
@@ -12,10 +28,10 @@ impl Pl011Uart {
     }
 
     pub fn write_byte(&self, byte: u8) {
-        let dr = self.base as *mut u32;
-        let fr = (self.base + 0x18) as *const u32;
+        let dr = (self.base + UART_DR) as *mut u32;
+        let fr = (self.base + UART_FR) as *const u32;
         unsafe {
-            while (fr.read_volatile() & (1 << 5)) != 0 {}
+            while (fr.read_volatile() & FR_TXFF) != 0 {}
             dr.write_volatile(byte as u32);
         }
     }
@@ -30,5 +46,76 @@ impl Write for Pl011Uart {
             self.write_byte(byte);
         }
         Ok(())
+    }
+}
+
+struct RxState {
+    buf: VecDeque<u8>,
+    waker: Option<Waker>,
+}
+
+impl RxState {
+    const fn new() -> Self {
+        Self {
+            buf: VecDeque::new(),
+            waker: None,
+        }
+    }
+}
+
+static RX_STATE: SpinLock<RxState> = SpinLock::new(RxState::new());
+
+/// 开启 PL011 接收与接收超时中断
+pub fn init_rx_irq() {
+    unsafe {
+        // 确保 UART 使能且 TX/RX 均开启 (UARTEN | TXE | RXE)
+        ((PL011_BASE + UART_CR) as *mut u32).write_volatile((1 << 0) | (1 << 8) | (1 << 9));
+        // 清除残留中断标志并开启 RX/RT 中断掩码
+        ((PL011_BASE + UART_ICR) as *mut u32).write_volatile(INT_RX_AND_RT);
+        ((PL011_BASE + UART_IMSC) as *mut u32).write_volatile(INT_RX_AND_RT);
+    }
+}
+
+/// 串口中断处理函数：排空硬件接收 FIFO 并唤醒等待的异步协程
+pub fn handle_irq() {
+    let fr = (PL011_BASE + UART_FR) as *const u32;
+    let dr = (PL011_BASE + UART_DR) as *const u32;
+    let icr = (PL011_BASE + UART_ICR) as *mut u32;
+
+    let waker = {
+        let mut rx = RX_STATE.lock();
+        unsafe {
+            while (fr.read_volatile() & FR_RXFE) == 0 {
+                let byte = (dr.read_volatile() & 0xFF) as u8;
+                rx.buf.push_back(byte);
+            }
+            icr.write_volatile(INT_RX_AND_RT);
+        }
+        rx.waker.take()
+    }; // 先释放 RX_STATE 锁，再调用 wake()，避免锁嵌套
+
+    if let Some(w) = waker {
+        w.wake();
+    }
+}
+
+/// 异步读取一个字节的 Future
+pub fn read_byte() -> RxByteFuture {
+    RxByteFuture
+}
+
+pub struct RxByteFuture;
+
+impl Future for RxByteFuture {
+    type Output = u8;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut rx = RX_STATE.lock();
+        if let Some(byte) = rx.buf.pop_front() {
+            Poll::Ready(byte)
+        } else {
+            rx.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
     }
 }

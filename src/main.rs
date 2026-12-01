@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod arch;
+mod async_rt;
 mod console;
 mod gic;
 mod mm;
@@ -13,37 +14,68 @@ mod task;
 mod timer;
 mod trap;
 
+use alloc::string::String;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU64, Ordering};
 
-fn busy_delay() {
-    for _ in 0..8_000_000 {
-        core::hint::spin_loop();
-    }
-}
+static BG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn worker_a() {
-    let mut count = 0u64;
+/// 5A 后台有栈线程：静默计数，验证抢占调度与异步 Shell 并存
+fn background_worker() {
     loop {
-        count += 1;
-        kprintln!("[Task A] tick={} iter={}", timer::ticks(), count);
-        busy_delay();
-    }
-}
-
-fn worker_b() {
-    let mut count = 0u64;
-    loop {
-        count += 1;
-        kprintln!("[Task B] tick={} iter={}", timer::ticks(), count);
-        busy_delay();
-    }
-}
-
-fn short_task_c() {
-    for i in 1..=3 {
-        kprintln!("[Task C] step {}/3 (yield)", i);
+        BG_COUNTER.fetch_add(1, Ordering::Relaxed);
         task::yield_now();
     }
+}
+
+/// 5B 异步协程：基于 UART RX 中断的极简内核 Shell
+async fn shell_task() {
+    kprintln!("\nWelcome to LajiOS Async Shell! Type 'help' for commands.");
+    let mut line = String::new();
+    kprint!("lajios> ");
+
+    loop {
+        let byte = pl011::read_byte().await;
+        match byte {
+            b'\r' | b'\n' => {
+                kprintln!();
+                let cmd = line.trim();
+                match cmd {
+                    "" => {}
+                    "help" => kprintln!("Commands: help, ticks, heap, bg"),
+                    "ticks" => kprintln!("Timer ticks: {}", timer::ticks()),
+                    "heap" => {
+                        let (free, blocks) = mm::heap::stats();
+                        kprintln!("Heap free: {} bytes across {} block(s)", free, blocks);
+                    }
+                    "bg" => kprintln!(
+                        "Background preemptive thread counter: {}",
+                        BG_COUNTER.load(Ordering::Relaxed)
+                    ),
+                    _ => kprintln!("Unknown command: '{}'", cmd),
+                }
+                line.clear();
+                kprint!("lajios> ");
+            }
+            0x7F | 0x08 => {
+                // 处理退格键 (Backspace / DEL)
+                if line.pop().is_some() {
+                    kprint!("\x08 \x08");
+                }
+            }
+            b if b.is_ascii_graphic() || b == b' ' => {
+                line.push(b as char);
+                kprint!("{}", b as char);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn async_runtime_thread() {
+    let mut executor = async_rt::Executor::new();
+    executor.spawn(shell_task());
+    executor.run();
 }
 
 #[unsafe(no_mangle)]
@@ -53,17 +85,15 @@ pub extern "C" fn rust_main() -> ! {
     mm::init();
     task::init();
 
-    task::spawn("worker-A", worker_a);
-    task::spawn("worker-B", worker_b);
-    task::spawn("short-C", short_task_c);
+    task::spawn("bg-worker", background_worker);
+    task::spawn("async-rt", async_runtime_thread);
 
     gic::init();
+    pl011::init_rx_irq();
     timer::init();
 
     arch::enable_irq();
-    kprintln!("IRQs enabled. Starting preemptive multitasking...");
 
-    // 0 号主线程充当 idle 线程
     loop {
         arch::wait_for_interrupt();
     }
