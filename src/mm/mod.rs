@@ -4,6 +4,8 @@ pub mod heap;
 pub mod mmu;
 
 use crate::kprintln;
+use crate::sync::SpinLock;
+use addr::VirtAddr;
 use addr::PhysAddr;
 use mmu::{
     FLAGS_DEVICE, FLAGS_KERNEL_CODE, FLAGS_KERNEL_DATA, FLAGS_KERNEL_RODATA, PageTable,
@@ -12,6 +14,7 @@ use mmu::{
 
 /// QEMU virt 物理内存上界（先使用前 64 MiB）
 const RAM_END: usize = 0x4400_0000;
+static KERNEL_L0: SpinLock<Option<PhysAddr>> = SpinLock::new(None);
 
 unsafe extern "C" {
     static _text_start: u8;
@@ -59,6 +62,7 @@ pub fn init() {
     );
 
     // 5. 开启 MMU 与 Cache
+    *KERNEL_L0.lock() = Some(l0_pa);
     mmu::enable(l0_pa);
     kprintln!("MMU and Caches enabled!");
 
@@ -75,4 +79,13 @@ pub fn init() {
         heap_start + HEAP_SIZE,
         HEAP_SIZE / 1024
     );
+}
+
+pub fn map_page(va: VirtAddr, pa: PhysAddr, flags: u64) {
+    let l0_pa = KERNEL_L0
+        .lock()
+        .expect("MMU not initialized before map_page");
+    let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
+    mmu::map_4k(root, va, pa, flags);
+    mmu::flush_tlb();
 }

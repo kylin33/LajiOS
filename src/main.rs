@@ -13,6 +13,7 @@ mod sync;
 mod task;
 mod timer;
 mod trap;
+mod user;
 
 use alloc::string::String;
 use core::panic::PanicInfo;
@@ -42,7 +43,7 @@ async fn shell_task() {
                 let cmd = line.trim();
                 match cmd {
                     "" => {}
-                    "help" => kprintln!("Commands: help, ticks, heap, bg"),
+                    "help" => kprintln!("Commands: help, ticks, heap, bg, user, fault"),
                     "ticks" => kprintln!("Timer ticks: {}", timer::ticks()),
                     "heap" => {
                         let (free, blocks) = mm::heap::stats();
@@ -52,6 +53,14 @@ async fn shell_task() {
                         "Background preemptive thread counter: {}",
                         BG_COUNTER.load(Ordering::Relaxed)
                     ),
+                    "user" => {
+                        let code = user::run_hello_demo();
+                        kprintln!("Returned to EL1 shell (exit_code={})", code);
+                    }
+                    "fault" => {
+                        let code = user::run_fault_demo();
+                        kprintln!("Kernel survived user fault! (exit_code={})", code);
+                    }
                     _ => kprintln!("Unknown command: '{}'", cmd),
                 }
                 line.clear();

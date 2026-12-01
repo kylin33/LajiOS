@@ -10,6 +10,8 @@ const PTE_ATTR_DEVICE: u64 = 0 << 2; // MAIR Attr0: Device-nGnRnE
 const PTE_ATTR_NORMAL: u64 = 1 << 2; // MAIR Attr1: Normal Write-Back
 const PTE_AP_RW_EL1: u64 = 0b00 << 6;
 const PTE_AP_RO_EL1: u64 = 0b10 << 6;
+const PTE_AP_RW_ALL: u64 = 0b01 << 6; // EL1 RW, EL0 RW
+const PTE_AP_RO_ALL: u64 = 0b11 << 6; // EL1 RO, EL0 RO
 const PTE_SH_NONE: u64 = 0b00 << 8;
 const PTE_SH_INNER: u64 = 0b11 << 8;
 const PTE_AF: u64 = 1 << 10; // Access Flag，必须置 1
@@ -32,6 +34,16 @@ pub const FLAGS_DEVICE: u64 = PTE_VALID
     | PTE_ATTR_DEVICE
     | PTE_AP_RW_EL1
     | PTE_SH_NONE
+    | PTE_AF
+    | PTE_PXN
+    | PTE_UXN;
+pub const FLAGS_USER_CODE: u64 =
+    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_ATTR_NORMAL | PTE_AP_RO_ALL | PTE_SH_INNER | PTE_AF | PTE_PXN;
+pub const FLAGS_USER_DATA: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE
+    | PTE_ATTR_NORMAL
+    | PTE_AP_RW_ALL
+    | PTE_SH_INNER
     | PTE_AF
     | PTE_PXN
     | PTE_UXN;
@@ -136,5 +148,12 @@ pub fn enable(l0_pa: PhysAddr) {
             ttbr0 = in(reg) l0_pa.as_usize() as u64,
             sctlr = out(reg) _,
         );
+    }
+}
+
+/// 动态修改页表后刷新全核 TLB，确保新映射立即生效
+pub fn flush_tlb() {
+    unsafe {
+        asm!("dsb ish", "tlbi vmalle1", "dsb ish", "isb", options(nomem, nostack));
     }
 }

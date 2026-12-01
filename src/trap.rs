@@ -39,9 +39,9 @@ __exception_vectors:
 
     // === 组 3: Lower EL using AArch64 (EL0_64) ===
     .balign 128
-    b .Lunexpected_entry
+    b .Lel0_sync_entry      // Sync (+0x400): svc 系统调用或用户态越权异常
     .balign 128
-    b .Lunexpected_entry
+    b .Lel1h_irq_entry      // IRQ  (+0x480): 用户态期间发生外部中断
     .balign 128
     b .Lunexpected_entry
     .balign 128
@@ -109,11 +109,18 @@ __exception_vectors:
     bl handle_sync_exception
     RESTORE_CONTEXT
     eret
-    
+
 .Lel1h_irq_entry:
     SAVE_CONTEXT
     mov x0, sp
     bl handle_irq_exception
+    RESTORE_CONTEXT
+    eret
+
+.Lel0_sync_entry:
+    SAVE_CONTEXT
+    mov x0, sp
+    bl handle_el0_sync_exception
     RESTORE_CONTEXT
     eret
 
@@ -225,4 +232,11 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
     if need_resched {
         crate::task::schedule();
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn handle_el0_sync_exception(frame: &mut TrapFrame) {
+    let esr = read_esr_el1();
+    let far = read_far_el1();
+    crate::user::handle_el0_sync(frame, esr, far);
 }
