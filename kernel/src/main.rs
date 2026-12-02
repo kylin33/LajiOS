@@ -3,21 +3,19 @@
 
 extern crate alloc;
 
-mod arch;
 mod async_rt;
 mod console;
-mod gic;
 mod mm;
-mod pl011;
-mod sync;
 mod task;
-mod timer;
 mod trap;
 mod user;
 
 use alloc::string::String;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, Ordering};
+
+use hal_aarch64::{cpu, gic, timer};
+use lajios_drivers::pl011;
 
 static BG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -99,12 +97,13 @@ pub extern "C" fn rust_main() -> ! {
 
     gic::init();
     pl011::init_rx_irq();
-    timer::init();
+    let freq = timer::init();
+    kprintln!("ARM Generic Timer initialized (freq={} Hz, timeslice=500ms)", freq);
 
-    arch::enable_irq();
+    cpu::enable_irq();
 
     loop {
-        arch::wait_for_interrupt();
+        cpu::wait_for_interrupt();
     }
 }
 
@@ -112,6 +111,6 @@ pub extern "C" fn rust_main() -> ! {
 fn panic(info: &PanicInfo) -> ! {
     kprintln!("KERNEL PANIC: {}", info);
     loop {
-        arch::wait_for_interrupt();
+        cpu::wait_for_interrupt();
     }
 }

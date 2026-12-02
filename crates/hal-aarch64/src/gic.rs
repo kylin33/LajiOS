@@ -58,7 +58,6 @@ pub fn init() {
         asm!("isb", options(nomem, nostack));
     }
 
-    // 4. 使能定时器 PPI 30
     enable_ppi(TIMER_IRQ_ID);
     enable_spi(UART_IRQ_ID);
 }
@@ -115,7 +114,6 @@ pub fn enable_spi(intid: u32) {
     }
 }
 
-/// 读取当前触发的中断号 (Acknowledge)
 pub fn ack_irq() -> Option<u32> {
     let iar: u64;
     unsafe {
@@ -129,7 +127,6 @@ pub fn ack_irq() -> Option<u32> {
     }
 }
 
-/// 通知 GICv3 该中断已处理完毕 (End of Interrupt)
 pub fn end_of_irq(intid: u32) {
     unsafe {
         asm!("msr S3_0_C12_C12_1, {}", in(reg) intid as u64, options(nomem, nostack)); // ICC_EOIR1_EL1

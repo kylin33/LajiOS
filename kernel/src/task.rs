@@ -5,9 +5,12 @@ use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch;
-use crate::kprintln;
-use crate::sync::SpinLock;
+use hal_aarch64::{cpu, gic, timer};
+use hal_aarch64::sync::SpinLock;
+use hal_aarch64::mmu::*;
+use hal_aarch64::trap::TrapFrame;
+
+use crate::{kprint, kprintln};
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024; // 每个内核线程 16 KiB 独立栈
 
@@ -136,7 +139,7 @@ pub fn spawn(name: &'static str, entry: fn()) {
 /// 触发一次轮转调度（可由时钟中断抢占调用，也可由任务主动 yield 调用）
 pub fn schedule() {
     // 整个上下文切换过程必须屏蔽本地 IRQ
-    let saved_daif = arch::disable_irq_save();
+    let saved_daif = cpu::disable_irq_save();
 
     let switch_pair = {
         let mut sched = SCHEDULER.lock();
@@ -165,7 +168,7 @@ pub fn schedule() {
         }
     }
 
-    arch::restore_daif(saved_daif);
+    cpu::restore_daif(saved_daif);
 }
 
 /// 任务主动让出 CPU
@@ -176,7 +179,7 @@ pub fn yield_now() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_task_entry(entry_addr: usize) -> ! {
     // 首次进入新任务时主动开启 IRQ，确保能被时钟抢占
-    arch::enable_irq();
+    cpu::enable_irq();
 
     let entry: fn() = unsafe { core::mem::transmute(entry_addr) };
     entry();
@@ -186,7 +189,7 @@ extern "C" fn rust_task_entry(entry_addr: usize) -> ! {
 
 /// 当前任务执行完毕，移入延迟回收队列并永久切出
 fn exit_current() -> ! {
-    arch::disable_irq_save();
+    cpu::disable_irq_save();
 
     let (old_ctx, next_ctx) = {
         let mut sched = SCHEDULER.lock();

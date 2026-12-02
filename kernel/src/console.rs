@@ -1,7 +1,6 @@
 use core::fmt::{self, Write};
-
-use crate::pl011::{PL011_BASE, Pl011Uart};
-use crate::sync::SpinLock;
+use hal_aarch64::sync::SpinLock;
+use lajios_drivers::pl011::{PL011_BASE, Pl011Uart};
 
 static UART: SpinLock<Pl011Uart> = SpinLock::new(Pl011Uart::new(PL011_BASE));
 

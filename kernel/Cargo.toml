@@ -4,4 +4,6 @@ version = "0.3.0"
 edition = "2024"
 
 [dependencies]
+hal-aarch64 = { path = "../crates/hal-aarch64" }
 lajios-abi = { path = "../crates/lajios-abi" }
+lajios-drivers = { path = "../crates/drivers" }

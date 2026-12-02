@@ -3,12 +3,25 @@
 version = 4
 
 [[package]]
+name = "hal-aarch64"
+version = "0.1.0"
+
+[[package]]
 name = "lajios-abi"
 version = "0.1.0"
+
+[[package]]
+name = "lajios-drivers"
+version = "0.1.0"
+dependencies = [
+ "hal-aarch64",
+]
 
 [[package]]
 name = "lajios-kernel"
 version = "0.3.0"
 dependencies = [
+ "hal-aarch64",
  "lajios-abi",
+ "lajios-drivers",
 ]

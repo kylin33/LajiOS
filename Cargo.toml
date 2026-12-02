@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/lajios-abi",
+    "crates/hal-aarch64",
+    "crates/drivers",
     "kernel",
 ]
 default-members = ["kernel"]

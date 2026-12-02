@@ -1,13 +1,13 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::arch;
-use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr};
-use crate::mm::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA};
-use crate::sync::SpinLock;
-use crate::trap::TrapFrame;
-use crate::{kprint, kprintln};
+use hal_aarch64::cpu;
+use hal_aarch64::sync::SpinLock;
+use hal_aarch64::mmu::*;
+use hal_aarch64::trap::TrapFrame;
+use hal_aarch64::timer;
 
+use crate::{kprint, kprintln};
 use lajios_abi::{SysError, SyscallId, encode_result};
 
 const USER_CODE_VA: usize = 0x8000_0000;
@@ -162,7 +162,7 @@ fn run_binary(code: &[u8]) -> i64 {
 
     ACTIVE_RETURN_CTX.store(0, Ordering::Release);
     // 从异常路径返回内核后重新解除本地 IRQ 屏蔽
-    arch::enable_irq();
+    cpu::enable_irq();
     exit_code
 }
 

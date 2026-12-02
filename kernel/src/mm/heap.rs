@@ -2,7 +2,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 
-use crate::sync::SpinLock;
+use hal_aarch64::sync::SpinLock;
 
 struct ListNode {
     size: usize,

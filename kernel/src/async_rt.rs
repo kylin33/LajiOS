@@ -6,8 +6,11 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
-use crate::arch;
-use crate::sync::SpinLock;
+use hal_aarch64::cpu;
+use hal_aarch64::sync::SpinLock;
+use hal_aarch64::mmu::*;
+use hal_aarch64::trap::TrapFrame;
+use hal_aarch64::timer;
 
 struct TaskWaker {
     task_id: usize,
@@ -77,7 +80,7 @@ impl Executor {
             }
 
             // 没有就绪协程时用 wfi 低功耗休眠，等待按键中断或时钟中断唤醒
-            arch::wait_for_interrupt();
+            cpu::wait_for_interrupt();
         }
     }
 }

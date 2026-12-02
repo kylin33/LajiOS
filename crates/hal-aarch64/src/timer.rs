@@ -1,8 +1,6 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::kprintln;
-
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static TIMER_INTERVAL: AtomicU64 = AtomicU64::new(0);
 
@@ -18,20 +16,15 @@ fn set_next_tick(interval: u64) {
     }
 }
 
-pub fn init() {
+pub fn init() -> u64 {
     let freq = read_cntfrq();
-    let interval = freq / 2; // 每 500ms 触发一次时间片抢占
+    let interval = freq / 2; // 500ms
     TIMER_INTERVAL.store(interval, Ordering::Relaxed);
     set_next_tick(interval);
-
     unsafe {
         asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
     }
-
-    kprintln!(
-        "ARM Generic Timer initialized (freq={} Hz, timeslice=500ms)",
-        freq
-    );
+    freq
 }
 
 pub fn ticks() -> u64 {

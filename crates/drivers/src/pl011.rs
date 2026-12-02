@@ -4,7 +4,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
-use crate::sync::SpinLock;
+use hal_aarch64::sync::SpinLock;
 
 pub const PL011_BASE: usize = 0x0900_0000;
 

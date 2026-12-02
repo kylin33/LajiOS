@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::arch::{disable_irq_save, restore_daif};
+use crate::cpu::{disable_irq_save, restore_daif};
 
 pub struct SpinLock<T> {
     locked: AtomicBool,

@@ -1,5 +1,5 @@
-use crate::mm::addr::{PAGE_SIZE, PhysAddr};
-use crate::sync::SpinLock;
+use hal_aarch64::mmu::{PAGE_SIZE, PhysAddr};
+use hal_aarch64::sync::SpinLock;
 
 struct BumpFrameAllocator {
     next: usize,

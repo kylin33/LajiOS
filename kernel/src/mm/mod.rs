@@ -1,16 +1,13 @@
-pub mod addr;
 pub mod frame;
 pub mod heap;
-pub mod mmu;
+
+use hal_aarch64::mmu::{
+    self, FLAGS_DEVICE, FLAGS_KERNEL_CODE, FLAGS_KERNEL_DATA, FLAGS_KERNEL_RODATA, PAGE_SIZE,
+    PageTable, PhysAddr, VirtAddr, identity_map_range,
+};
+use hal_aarch64::sync::SpinLock;
 
 use crate::kprintln;
-use crate::sync::SpinLock;
-use addr::VirtAddr;
-use addr::PhysAddr;
-use mmu::{
-    FLAGS_DEVICE, FLAGS_KERNEL_CODE, FLAGS_KERNEL_DATA, FLAGS_KERNEL_RODATA, PageTable,
-    identity_map_range,
-};
 
 /// QEMU virt 物理内存上界（先使用前 64 MiB）
 const RAM_END: usize = 0x4400_0000;
@@ -41,51 +38,33 @@ pub fn init() {
     let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
 
     // 3. 按 W^X 权限映射内核各段与剩余物理内存
-    identity_map_range(root, text_start, text_end, FLAGS_KERNEL_CODE);
-    identity_map_range(root, rodata_start, rodata_end, FLAGS_KERNEL_RODATA);
-    identity_map_range(root, data_start, RAM_END, FLAGS_KERNEL_DATA);
+    identity_map_range(root, text_start, text_end, FLAGS_KERNEL_CODE, frame::alloc_frame);
+    identity_map_range(root, rodata_start, rodata_end, FLAGS_KERNEL_RODATA, frame::alloc_frame);
+    identity_map_range(root, data_start, RAM_END, FLAGS_KERNEL_DATA, frame::alloc_frame);
 
     // 4. 映射外设 MMIO (Device-nGnRnE)：GICD / GICR(Core 0) / PL011 UART
-    identity_map_range(root, 0x0800_0000, 0x0801_0000, FLAGS_DEVICE);
-    identity_map_range(root, 0x080A_0000, 0x080C_0000, FLAGS_DEVICE);
-    identity_map_range(root, 0x0900_0000, 0x0900_1000, FLAGS_DEVICE);
-
-    kprintln!(
-        "Page tables ready (L0={:#x}): .text=[{:#x}..{:#x}], .rodata=[{:#x}..{:#x}], .data..RAM=[{:#x}..{:#x}]",
-        l0_pa.as_usize(),
-        text_start,
-        text_end,
-        rodata_start,
-        rodata_end,
-        data_start,
-        RAM_END
-    );
+    identity_map_range(root, 0x0800_0000, 0x0801_0000, FLAGS_DEVICE, frame::alloc_frame);
+    identity_map_range(root, 0x080A_0000, 0x080C_0000, FLAGS_DEVICE, frame::alloc_frame);
+    identity_map_range(root, 0x0900_0000, 0x0900_1000, FLAGS_DEVICE, frame::alloc_frame);
 
     // 5. 开启 MMU 与 Cache
     *KERNEL_L0.lock() = Some(l0_pa);
     mmu::enable(l0_pa);
-    kprintln!("MMU and Caches enabled!");
+    kprintln!("MMU and Caches enabled (L0={:#x})!", l0_pa.as_usize());
 
     // 6. 分配 1 MiB (256 页) 连续物理内存作为内核堆
     const HEAP_PAGES: usize = 256;
-    const HEAP_SIZE: usize = HEAP_PAGES * addr::PAGE_SIZE;
+    const HEAP_SIZE: usize = HEAP_PAGES * PAGE_SIZE;
     let heap_start = frame::alloc_contiguous(HEAP_PAGES)
         .expect("OOM allocating kernel heap")
         .as_usize();
     heap::init(heap_start, HEAP_SIZE);
-    kprintln!(
-        "Kernel heap initialized: [{:#x}..{:#x}) ({} KiB)",
-        heap_start,
-        heap_start + HEAP_SIZE,
-        HEAP_SIZE / 1024
-    );
+    kprintln!("Kernel heap initialized: {} KiB", HEAP_SIZE / 1024);
 }
 
 pub fn map_page(va: VirtAddr, pa: PhysAddr, flags: u64) {
-    let l0_pa = KERNEL_L0
-        .lock()
-        .expect("MMU not initialized before map_page");
+    let l0_pa = KERNEL_L0.lock().expect("MMU not initialized");
     let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
-    mmu::map_4k(root, va, pa, flags);
+    mmu::map_4k(root, va, pa, flags, frame::alloc_frame);
     mmu::flush_tlb();
 }
