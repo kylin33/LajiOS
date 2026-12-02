@@ -2,5 +2,4 @@
 target = "aarch64-unknown-none-softfloat"
 
 [target.aarch64-unknown-none-softfloat]
-rustflags = ["-C", "link-arg=-Tlinker.ld"]
 runner = "qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 -nographic -kernel"

@@ -8,12 +8,14 @@ use crate::sync::SpinLock;
 use crate::trap::TrapFrame;
 use crate::{kprint, kprintln};
 
+use lajios_abi::{SysError, SyscallId, encode_result};
+
 const USER_CODE_VA: usize = 0x8000_0000;
 const USER_STACK_VA: usize = 0x8001_0000;
 
-const SYS_WRITE: u64 = 1;
-const SYS_GET_TICKS: u64 = 2;
-const SYS_EXIT: u64 = 3;
+// const SYS_WRITE: u64 = 1;
+// const SYS_GET_TICKS: u64 = 2;
+// const SYS_EXIT: u64 = 3;
 
 #[repr(C)]
 #[derive(Default)]
@@ -203,37 +205,36 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
     match ec {
         // 0x15: AArch64 SVC 系统调用（注意：与 brk 不同，硬件已将 ELR_EL1 指向下一条指令）
         0x15 => {
-            let syscall_no = frame.regs[8];
-            match syscall_no {
-                SYS_WRITE => {
+            let res = match SyscallId::try_from(frame.regs[8]) {
+                Ok(SyscallId::Write) => {
                     let ptr = frame.regs[0] as usize;
                     let len = frame.regs[1] as usize;
-                    if is_valid_user_range(ptr, len) {
-                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-                        if let Ok(s) = core::str::from_utf8(slice) {
-                            kprint!("{}", s);
-                            frame.regs[0] = len as u64;
-                        } else {
-                            frame.regs[0] = u64::MAX;
-                        }
-                    } else {
+                    if !is_valid_user_range(ptr, len) {
                         kprintln!("[SYSCALL] Rejected invalid user pointer {:#x} (len={})", ptr, len);
-                        frame.regs[0] = u64::MAX;
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(s) => {
+                                kprint!("{}", s);
+                                Ok(len)
+                            }
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
                     }
                 }
-                SYS_GET_TICKS => {
-                    frame.regs[0] = crate::timer::ticks();
-                }
-                SYS_EXIT => {
+                Ok(SyscallId::GetTicks) => Ok(crate::timer::ticks() as usize),
+                Ok(SyscallId::Exit) => {
                     let code = frame.regs[0] as i64;
                     kprintln!("[KERNEL] User process exited cleanly with code {}", code);
                     exit_user_to_kernel(code);
                 }
-                _ => {
-                    kprintln!("[SYSCALL] Unknown syscall #{}", syscall_no);
-                    frame.regs[0] = u64::MAX;
+                Err(err) => {
+                    kprintln!("[SYSCALL] Unknown syscall #{}", frame.regs[8]);
+                    Err(err)
                 }
-            }
+            };
+            frame.regs[0] = encode_result(res);
         }
         // 其他任何 EL0 异常（如 0x24 Data Abort 越权访问）：隔离并强杀用户进程，内核继续运行
         _ => {
