@@ -10,6 +10,8 @@ mod mm;
 mod task;
 mod trap;
 mod user;
+mod cap;
+mod vfs;
 
 use alloc::string::String;
 use core::panic::PanicInfo;
@@ -42,7 +44,12 @@ async fn shell_task() {
                 let cmd = line.trim();
                 match cmd {
                     "" => {}
-                    "help" => kprintln!("Commands: help, ticks, heap, frames, bg, user, fault"),
+                    "help" => kprintln!("Commands: help, ticks, heap, frames, ls, bg, user, fault"),
+                    "ls" => {
+                        for (path, size) in vfs::list_files() {
+                            kprintln!("  {} ({} bytes)", path, size);
+                        }
+                    }
                     "ticks" => kprintln!("Timer ticks: {}", timer::ticks()),
                     "heap" => {
                         let (free, blocks) = mm::heap::stats();
@@ -100,6 +107,7 @@ pub extern "C" fn rust_main() -> ! {
     kprintln!("LajiOS AArch64 booted.");
     trap::init();
     mm::init();
+    vfs::init();
     task::init();
 
     task::spawn("bg-worker", background_worker);

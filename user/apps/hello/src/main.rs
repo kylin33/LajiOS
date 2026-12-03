@@ -1,17 +1,40 @@
 #![no_std]
 #![no_main]
 
-use liblaji::{entry, get_ticks, uprintln};
+use liblaji::{File, Rights, SysError, entry, get_ticks, uprintln};
 
 entry!(main);
 
 fn main() -> i32 {
-    let ticks = get_ticks();
-    uprintln!("[EL0 Rust ELF] Hello from independent Rust user app!");
-    uprintln!("[EL0 Rust ELF] Current kernel ticks = {}", ticks);
+    let mut buf = [0u8; 128];
 
-    // 验证用户态栈变量、循环与格式化输出全部正常
-    let sum: u64 = (1..=100).sum();
-    uprintln!("[EL0 Rust ELF] 1 + 2 + ... + 100 = {}", sum);
+    // 1. 读取内核预置的 /etc/motd
+    if let Ok(motd) = File::open("/etc/motd", Rights::READ, false) {
+        if let Ok(n) = motd.read(&mut buf) {
+            if let Ok(text) = core::str::from_utf8(&buf[..n]) {
+                uprintln!("[EL0] /etc/motd -> {}", text.trim());
+            }
+        }
+    }
+
+    // 2. 创建并写入新文件 /notes.txt（离开块作用域自动 Drop 关闭句柄）
+    {
+        let file = File::open("/notes.txt", Rights::READ | Rights::WRITE, true)
+            .expect("failed to create /notes.txt");
+        let msg = b"Written by EL0 Rust app via Capability Handle!";
+        file.write(msg).expect("write failed");
+    }
+
+    // 3. 以只读能力重新打开 /notes.txt，读回内容并测试越权写入被拦截
+    let ro_file = File::open("/notes.txt", Rights::READ, false).expect("reopen failed");
+    let n = ro_file.read(&mut buf).expect("read failed");
+    let content = core::str::from_utf8(&buf[..n]).unwrap_or("<invalid utf8>");
+    uprintln!("[EL0] /notes.txt -> {}", content);
+
+    let denied = ro_file.write(b"should fail");
+    uprintln!("[EL0] Write to READ-ONLY handle -> {:?}", denied);
+    assert_eq!(denied, Err(SysError::PermissionDenied));
+
+    uprintln!("[EL0] Ticks = {}, all VFS & Capability checks passed!", get_ticks());
     0
 }

@@ -4,10 +4,9 @@ use core::arch::asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 
-pub use lajios_abi::{SysError, SyscallId};
+pub use lajios_abi::{CONSOLE_HANDLE, Rights, SysError, SyscallId};
 use lajios_abi::decode_result;
 
-/// 定义用户态程序入口，自动在返回后调用 SYS_EXIT
 #[macro_export]
 macro_rules! entry {
     ($main_fn:path) => {
@@ -21,19 +20,63 @@ macro_rules! entry {
     };
 }
 
-pub fn write(s: &str) -> Result<usize, SysError> {
+pub fn write_handle(handle: u32, data: &[u8]) -> Result<usize, SysError> {
     let raw: u64;
     unsafe {
-        // 注意：不加 nomem，确保编译器在 svc 前把字符串缓冲区的写入刷到内存
         asm!(
             "svc #0",
             in("x8") SyscallId::Write as u64,
-            inlateout("x0") s.as_ptr() as u64 => raw,
-            in("x1") s.len() as u64,
+            inlateout("x0") handle as u64 => raw,
+            in("x1") data.as_ptr() as u64,
+            in("x2") data.len() as u64,
             options(nostack)
         );
     }
     decode_result(raw)
+}
+
+pub fn read_handle(handle: u32, buf: &mut [u8]) -> Result<usize, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Read as u64,
+            inlateout("x0") handle as u64 => raw,
+            in("x1") buf.as_mut_ptr() as u64,
+            in("x2") buf.len() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw)
+}
+
+pub fn open_raw(path: &str, rights: Rights, create: bool) -> Result<u32, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Open as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
+            in("x2") rights.bits() as u64,
+            in("x3") if create { 1u64 } else { 0u64 },
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|h| h as u32)
+}
+
+pub fn close_handle(handle: u32) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Close as u64,
+            inlateout("x0") handle as u64 => raw,
+            options(nomem, nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
 }
 
 pub fn get_ticks() -> u64 {
@@ -60,11 +103,39 @@ pub fn exit(code: i32) -> ! {
     }
 }
 
+/// RAII 能力文件句柄，离开作用域自动关闭
+pub struct File {
+    handle: u32,
+}
+
+impl File {
+    pub fn open(path: &str, rights: Rights, create: bool) -> Result<Self, SysError> {
+        let handle = open_raw(path, rights, create)?;
+        Ok(Self { handle })
+    }
+
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
+        read_handle(self.handle, buf)
+    }
+
+    pub fn write(&self, data: &[u8]) -> Result<usize, SysError> {
+        write_handle(self.handle, data)
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = close_handle(self.handle);
+    }
+}
+
 struct UserConsole;
 
 impl Write for UserConsole {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        write(s).map(|_| ()).map_err(|_| fmt::Error)
+        write_handle(CONSOLE_HANDLE, s.as_bytes())
+            .map(|_| ())
+            .map_err(|_| fmt::Error)
     }
 }
 

@@ -1,12 +1,20 @@
 #![no_std]
 
-/// LajiOS Native 系统调用号（内核与用户态共用，编译器保证永不漂移）
+use core::ops::BitOr;
+
+/// 每个用户进程启动时默认预分配的控制台输出句柄
+pub const CONSOLE_HANDLE: u32 = 1;
+
+/// LajiOS Native 系统调用号
 #[repr(u64)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SyscallId {
     Write = 1,
     GetTicks = 2,
     Exit = 3,
+    Read = 4,
+    Open = 5,
+    Close = 6,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -17,12 +25,47 @@ impl TryFrom<u64> for SyscallId {
             1 => Ok(Self::Write),
             2 => Ok(Self::GetTicks),
             3 => Ok(Self::Exit),
+            4 => Ok(Self::Read),
+            5 => Ok(Self::Open),
+            6 => Ok(Self::Close),
             _ => Err(SysError::InvalidSyscall),
         }
     }
 }
 
-/// 统一系统调用错误码（负数通过 x0 跨特权级传递）
+/// 句柄能力权限位（Capability Rights）
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Rights(u32);
+
+impl Rights {
+    pub const NONE: Self = Self(0);
+    pub const READ: Self = Self(1 << 0);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const DUPLICATE: Self = Self(1 << 2);
+
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits & (Self::READ.0 | Self::WRITE.0 | Self::DUPLICATE.0))
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl BitOr for Rights {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+/// 统一系统调用错误码
 #[repr(i64)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SysError {
@@ -32,6 +75,8 @@ pub enum SysError {
     PermissionDenied = -4,
     NotFound = -5,
     OutOfMemory = -6,
+    InvalidHandle = -7,
+    NotSupported = -8,
 }
 
 impl SysError {
@@ -47,12 +92,13 @@ impl SysError {
             -4 => Some(Self::PermissionDenied),
             -5 => Some(Self::NotFound),
             -6 => Some(Self::OutOfMemory),
+            -7 => Some(Self::InvalidHandle),
+            -8 => Some(Self::NotSupported),
             _ => None,
         }
     }
 }
 
-/// 内核侧：将 Result 编码进 x0 寄存器
 pub const fn encode_result(res: Result<usize, SysError>) -> u64 {
     match res {
         Ok(val) => val as u64,
@@ -60,7 +106,6 @@ pub const fn encode_result(res: Result<usize, SysError>) -> u64 {
     }
 }
 
-/// 用户态侧：将 x0 寄存器解码为 Rust Result
 pub const fn decode_result(raw: u64) -> Result<usize, SysError> {
     let signed = raw as i64;
     if signed < 0 {

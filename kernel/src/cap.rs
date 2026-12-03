@@ -1,0 +1,93 @@
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+
+use hal_aarch64::sync::SpinLock;
+use lajios_abi::{CONSOLE_HANDLE, Rights, SysError};
+
+use crate::vfs::{self, VfsNode};
+
+/// 打开后的文件会话（维护独立读写偏移量）
+pub struct OpenFile {
+    node: Arc<dyn VfsNode>,
+    offset: SpinLock<usize>,
+}
+
+impl OpenFile {
+    pub fn new(node: Arc<dyn VfsNode>) -> Self {
+        Self {
+            node,
+            offset: SpinLock::new(0),
+        }
+    }
+
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
+        let mut off = self.offset.lock();
+        let n = self.node.read_at(*off, buf)?;
+        *off += n;
+        Ok(n)
+    }
+
+    pub fn write(&self, data: &[u8]) -> Result<usize, SysError> {
+        let mut off = self.offset.lock();
+        let n = self.node.write_at(*off, data)?;
+        *off += n;
+        Ok(n)
+    }
+}
+
+/// 统一内核对象枚举（M3B 将在此扩展 Channel 通信对象）
+#[derive(Clone)]
+pub enum KernelObject {
+    File(Arc<OpenFile>),
+}
+
+struct HandleEntry {
+    object: KernelObject,
+    rights: Rights,
+}
+
+/// 进程级能力句柄表
+pub struct HandleTable {
+    entries: BTreeMap<u32, HandleEntry>,
+    next_id: u32,
+}
+
+impl HandleTable {
+    pub fn new_with_console() -> Self {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            CONSOLE_HANDLE,
+            HandleEntry {
+                object: KernelObject::File(Arc::new(OpenFile::new(vfs::console_node()))),
+                rights: Rights::WRITE,
+            },
+        );
+        Self {
+            entries,
+            next_id: CONSOLE_HANDLE + 1,
+        }
+    }
+
+    pub fn insert(&mut self, object: KernelObject, rights: Rights) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.entries.insert(id, HandleEntry { object, rights });
+        id
+    }
+
+    /// 查找句柄并强制校验所需能力权限
+    pub fn get(&self, handle: u32, required: Rights) -> Result<KernelObject, SysError> {
+        let entry = self.entries.get(&handle).ok_or(SysError::InvalidHandle)?;
+        if !entry.rights.contains(required) {
+            return Err(SysError::PermissionDenied);
+        }
+        Ok(entry.object.clone())
+    }
+
+    pub fn close(&mut self, handle: u32) -> Result<(), SysError> {
+        self.entries
+            .remove(&handle)
+            .map(|_| ())
+            .ok_or(SysError::InvalidHandle)
+    }
+}

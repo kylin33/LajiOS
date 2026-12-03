@@ -7,7 +7,9 @@ use hal_aarch64::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA, PAGE_SIZE, VirtAddr};
 use hal_aarch64::sync::SpinLock;
 use hal_aarch64::timer;
 use hal_aarch64::trap::TrapFrame;
-use lajios_abi::{SysError, SyscallId, encode_result};
+use lajios_abi::{Rights, SysError, SyscallId, encode_result};
+use crate::cap::{HandleTable, KernelObject, OpenFile};
+use crate::vfs;
 
 use crate::elf;
 use crate::mm::address_space::AddressSpace;
@@ -42,6 +44,7 @@ struct KernelReturnCtx {
 
 static ACTIVE_RETURN_CTX: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_USER_RANGES: SpinLock<Vec<(usize, usize)>> = SpinLock::new(Vec::new());
+static ACTIVE_HANDLES: SpinLock<Option<HandleTable>> = SpinLock::new(None);
 
 global_asm!(
     r#"
@@ -114,8 +117,14 @@ fn run_in_space(mut space: AddressSpace, entry: usize) -> i64 {
     ACTIVE_RETURN_CTX.store(&mut ret_ctx as *mut KernelReturnCtx as usize, Ordering::Release);
 
     // 1. 切换到用户专属 TTBR0_EL1，再降权进入 EL0
+    *ACTIVE_USER_RANGES.lock() = space.user_ranges().to_vec();
+    *ACTIVE_HANDLES.lock() = Some(HandleTable::new_with_console());
     space.activate();
     let exit_code = unsafe { enter_user_mode(&mut ret_ctx, entry, USER_STACK_TOP) };
+    crate::mm::activate_kernel_space();
+    ACTIVE_RETURN_CTX.store(0, Ordering::Release);
+    ACTIVE_USER_RANGES.lock().clear();
+    *ACTIVE_HANDLES.lock() = None;
 
     // 2. 立刻切回内核页表，然后显式 drop 释放全部私有页表与用户页帧
     crate::mm::activate_kernel_space();
@@ -188,20 +197,75 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
         0x15 => {
             let res = match SyscallId::try_from(frame.regs[8]) {
                 Ok(SyscallId::Write) => {
+                    let handle = frame.regs[0] as u32;
+                    let ptr = frame.regs[1] as usize;
+                    let len = frame.regs[2] as usize;
+                    if !is_valid_user_range(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let obj = ACTIVE_HANDLES
+                            .lock()
+                            .as_ref()
+                            .ok_or(SysError::InvalidHandle)
+                            .and_then(|t| t.get(handle, Rights::WRITE));
+                        match obj {
+                            Ok(KernelObject::File(file)) => {
+                                let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                                file.write(slice)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+                Ok(SyscallId::Read) => {
+                    let handle = frame.regs[0] as u32;
+                    let ptr = frame.regs[1] as usize;
+                    let len = frame.regs[2] as usize;
+                    if !is_valid_user_range(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let obj = ACTIVE_HANDLES
+                            .lock()
+                            .as_ref()
+                            .ok_or(SysError::InvalidHandle)
+                            .and_then(|t| t.get(handle, Rights::READ));
+                        match obj {
+                            Ok(KernelObject::File(file)) => {
+                                let buf = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) };
+                                file.read(buf)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+                Ok(SyscallId::Open) => {
                     let ptr = frame.regs[0] as usize;
                     let len = frame.regs[1] as usize;
+                    let rights = Rights::from_bits(frame.regs[2] as u32);
+                    let create = frame.regs[3] != 0;
+
                     if !is_valid_user_range(ptr, len) {
-                        kprintln!("[SYSCALL] Rejected invalid user pointer {:#x} (len={})", ptr, len);
                         Err(SysError::InvalidPointer)
+                    } else if create && !rights.contains(Rights::WRITE) {
+                        Err(SysError::PermissionDenied)
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match core::str::from_utf8(slice) {
-                            Ok(s) => {
-                                kprint!("{}", s);
-                                Ok(len)
-                            }
+                            Ok(path) => vfs::open(path, create).map(|node| {
+                                let obj = KernelObject::File(alloc::sync::Arc::new(OpenFile::new(node)));
+                                let mut guard = ACTIVE_HANDLES.lock();
+                                guard.as_mut().unwrap().insert(obj, rights) as usize
+                            }),
                             Err(_) => Err(SysError::InvalidUtf8),
                         }
+                    }
+                }
+                Ok(SyscallId::Close) => {
+                    let handle = frame.regs[0] as u32;
+                    let mut guard = ACTIVE_HANDLES.lock();
+                    match guard.as_mut() {
+                        Some(table) => table.close(handle).map(|()| 0),
+                        None => Err(SysError::InvalidHandle),
                     }
                 }
                 Ok(SyscallId::GetTicks) => Ok(timer::ticks() as usize),
