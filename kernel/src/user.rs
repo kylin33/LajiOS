@@ -1,21 +1,25 @@
+use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal_aarch64::cpu;
+use hal_aarch64::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA, PAGE_SIZE, VirtAddr};
 use hal_aarch64::sync::SpinLock;
-use hal_aarch64::mmu::*;
-use hal_aarch64::trap::TrapFrame;
 use hal_aarch64::timer;
-
-use crate::{kprint, kprintln};
+use hal_aarch64::trap::TrapFrame;
 use lajios_abi::{SysError, SyscallId, encode_result};
 
-const USER_CODE_VA: usize = 0x8000_0000;
-const USER_STACK_VA: usize = 0x8001_0000;
+use crate::elf;
+use crate::{kprint, kprintln};
 
-// const SYS_WRITE: u64 = 1;
-// const SYS_GET_TICKS: u64 = 2;
-// const SYS_EXIT: u64 = 3;
+const USER_STACK_BASE: usize = 0x8010_0000;
+const USER_STACK_PAGES: usize = 4; // 16 KiB 用户栈
+const USER_STACK_TOP: usize = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
+
+const FAULT_CODE_VA: usize = 0x8008_0000;
+
+/// 嵌入独立编译的 Rust EL0 ELF64 二进制
+static USER_HELLO_ELF: &[u8] = include_bytes!(env!("USER_HELLO_ELF"));
 
 #[repr(C)]
 #[derive(Default)]
@@ -35,21 +39,14 @@ struct KernelReturnCtx {
     sp: u64,
 }
 
-/// 缓存已分配的用户物理页，避免重复运行测试命令时重复消耗页帧
-struct UserPages {
-    code_pa: PhysAddr,
-    stack_pa: PhysAddr,
-}
-
-static USER_PAGES: SpinLock<Option<UserPages>> = SpinLock::new(None);
 static ACTIVE_RETURN_CTX: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_USER_RANGES: SpinLock<Vec<(usize, usize)>> = SpinLock::new(Vec::new());
 
 global_asm!(
     r#"
     .section .text
     .global enter_user_mode
 enter_user_mode:
-    // x0 = *mut KernelReturnCtx, x1 = user_entry, x2 = user_sp
     stp x19, x20, [x0, #0]
     stp x21, x22, [x0, #16]
     stp x23, x24, [x0, #32]
@@ -61,13 +58,11 @@ enter_user_mode:
 
     msr sp_el0, x2
     msr elr_el1, x1
-    // SPSR_EL1 = 0x0: EL0t 模式，且 DAIF 全 0（允许用户态响应 IRQ）
     msr spsr_el1, xzr
     eret
 
     .global return_to_kernel
 return_to_kernel:
-    // x0 = *const KernelReturnCtx, x1 = exit_code
     ldp x19, x20, [x0, #0]
     ldp x21, x22, [x0, #16]
     ldp x23, x24, [x0, #32]
@@ -79,34 +74,13 @@ return_to_kernel:
     mov x0, x1
     ret
 
-    // === 用户态程序 1：合法执行 sys_write / sys_get_ticks / sys_exit ===
-    .balign 4
-    .global __user_hello_start
-    .global __user_hello_end
-__user_hello_start:
-    adr x0, .Luser_msg
-    mov x1, #(.Luser_msg_end - .Luser_msg)
-    mov x8, #1          // SYS_WRITE
-    svc #0
-
-    mov x8, #2          // SYS_GET_TICKS -> 返回值在 x0
-    svc #0
-
-    mov x8, #3          // SYS_EXIT(ticks)
-    svc #0
-.Luser_msg:
-    .ascii "[EL0 User] Hello from EL0 via svc #0!\n"
-.Luser_msg_end:
-    .balign 4
-__user_hello_end:
-
-    // === 用户态程序 2：故意越权访问内核 .text (0x4008_0000) ===
+    // 保留越权测试：故意读取内核 .text (0x4008_0000)
     .balign 4
     .global __user_fault_start
     .global __user_fault_end
 __user_fault_start:
     movz x0, #0x4008, lsl #16
-    ldr x1, [x0]        // 必然触发 EL0 Data Abort (Permission Fault)
+    ldr x1, [x0]
     mov x0, #0
     mov x8, #3
     svc #0
@@ -118,76 +92,74 @@ __user_fault_end:
 unsafe extern "C" {
     fn enter_user_mode(ctx: *mut KernelReturnCtx, entry: usize, user_sp: usize) -> i64;
     fn return_to_kernel(ctx: *const KernelReturnCtx, exit_code: i64) -> !;
-    static __user_hello_start: u8;
-    static __user_hello_end: u8;
     static __user_fault_start: u8;
     static __user_fault_end: u8;
 }
 
-fn ensure_user_pages() -> (PhysAddr, PhysAddr) {
-    let mut guard = USER_PAGES.lock();
-    if let Some(ref pages) = *guard {
-        return (pages.code_pa, pages.stack_pa);
+fn map_user_stack() {
+    for i in 0..USER_STACK_PAGES {
+        let pa = crate::mm::frame::alloc_frame().expect("OOM allocating user stack");
+        crate::mm::map_page(VirtAddr::new(USER_STACK_BASE + i * PAGE_SIZE), pa, FLAGS_USER_DATA);
     }
-
-    let code_pa = crate::mm::frame::alloc_frame().expect("OOM allocating user code page");
-    let stack_pa = crate::mm::frame::alloc_frame().expect("OOM allocating user stack page");
-
-    crate::mm::map_page(VirtAddr::new(USER_CODE_VA), code_pa, FLAGS_USER_CODE);
-    crate::mm::map_page(VirtAddr::new(USER_STACK_VA), stack_pa, FLAGS_USER_DATA);
-
-    *guard = Some(UserPages { code_pa, stack_pa });
-    (code_pa, stack_pa)
 }
 
-fn run_binary(code: &[u8]) -> i64 {
-    assert!(code.len() <= PAGE_SIZE);
-    let (code_pa, _stack_pa) = ensure_user_pages();
-
-    // 通过内核恒等映射的物理地址写入机器码（USER_CODE_VA 本身是只读页）
-    unsafe {
-        let dst = code_pa.as_usize() as *mut u8;
-        core::ptr::write_bytes(dst, 0, PAGE_SIZE);
-        core::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
-        // 刷新指令缓存，保证 CPU 取到刚拷贝进去的新机器码
-        asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nomem, nostack));
-    }
+fn run_at(entry: usize, mut ranges: Vec<(usize, usize)>) -> i64 {
+    map_user_stack();
+    ranges.push((USER_STACK_BASE, USER_STACK_TOP));
+    *ACTIVE_USER_RANGES.lock() = ranges;
 
     let mut ret_ctx = KernelReturnCtx::default();
     ACTIVE_RETURN_CTX.store(&mut ret_ctx as *mut KernelReturnCtx as usize, Ordering::Release);
 
-    let exit_code = unsafe {
-        enter_user_mode(&mut ret_ctx, USER_CODE_VA, USER_STACK_VA + PAGE_SIZE)
-    };
+    let exit_code = unsafe { enter_user_mode(&mut ret_ctx, entry, USER_STACK_TOP) };
 
     ACTIVE_RETURN_CTX.store(0, Ordering::Release);
-    // 从异常路径返回内核后重新解除本地 IRQ 屏蔽
+    ACTIVE_USER_RANGES.lock().clear();
     cpu::enable_irq();
     exit_code
 }
 
+/// 加载并运行独立编译的 Rust ELF64 应用 (lajios-hello)
 pub fn run_hello_demo() -> i64 {
-    let start = &raw const __user_hello_start as usize;
-    let end = &raw const __user_hello_end as usize;
-    let code = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
-    run_binary(code)
+    match elf::load(USER_HELLO_ELF) {
+        Ok(loaded) => {
+            kprintln!(
+                "[ELF] Loaded lajios-hello ({} bytes, entry={:#x})",
+                USER_HELLO_ELF.len(),
+                loaded.entry
+            );
+            run_at(loaded.entry, loaded.mapped_ranges)
+        }
+        Err(e) => {
+            kprintln!("[ELF] Failed to load lajios-hello: {}", e);
+            -1
+        }
+    }
 }
 
 pub fn run_fault_demo() -> i64 {
     let start = &raw const __user_fault_start as usize;
     let end = &raw const __user_fault_end as usize;
     let code = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
-    run_binary(code)
+
+    let pa = crate::mm::frame::alloc_frame().expect("OOM allocating fault demo page");
+    unsafe {
+        core::ptr::copy_nonoverlapping(code.as_ptr(), pa.as_usize() as *mut u8, code.len());
+        asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nomem, nostack));
+    }
+    crate::mm::map_page(VirtAddr::new(FAULT_CODE_VA), pa, FLAGS_USER_CODE);
+
+    run_at(FAULT_CODE_VA, alloc::vec![(FAULT_CODE_VA, FAULT_CODE_VA + PAGE_SIZE)])
 }
 
-/// 校验用户态指针区间是否完全落在合法的用户映射页内
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
     let Some(end) = ptr.checked_add(len) else {
         return false;
     };
-    let in_code = ptr >= USER_CODE_VA && end <= USER_CODE_VA + PAGE_SIZE;
-    let in_stack = ptr >= USER_STACK_VA && end <= USER_STACK_VA + PAGE_SIZE;
-    in_code || in_stack
+    ACTIVE_USER_RANGES
+        .lock()
+        .iter()
+        .any(|&(start, stop)| ptr >= start && end <= stop)
 }
 
 fn exit_user_to_kernel(exit_code: i64) -> ! {
@@ -198,12 +170,10 @@ fn exit_user_to_kernel(exit_code: i64) -> ! {
     }
 }
 
-/// 处理来自 EL0 的同步异常（svc 系统调用与用户态非法访存）
 pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
     let ec = (esr >> 26) & 0x3F;
 
     match ec {
-        // 0x15: AArch64 SVC 系统调用（注意：与 brk 不同，硬件已将 ELR_EL1 指向下一条指令）
         0x15 => {
             let res = match SyscallId::try_from(frame.regs[8]) {
                 Ok(SyscallId::Write) => {
@@ -223,7 +193,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         }
                     }
                 }
-                Ok(SyscallId::GetTicks) => Ok(crate::timer::ticks() as usize),
+                Ok(SyscallId::GetTicks) => Ok(timer::ticks() as usize),
                 Ok(SyscallId::Exit) => {
                     let code = frame.regs[0] as i64;
                     kprintln!("[KERNEL] User process exited cleanly with code {}", code);
@@ -236,7 +206,6 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
             };
             frame.regs[0] = encode_result(res);
         }
-        // 其他任何 EL0 异常（如 0x24 Data Abort 越权访问）：隔离并强杀用户进程，内核继续运行
         _ => {
             kprintln!(
                 "[USER FAULT] Killed user process! EC={:#x}, ELR={:#x}, FAR={:#x}",

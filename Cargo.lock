@@ -18,10 +18,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lajios-hello"
+version = "0.1.0"
+dependencies = [
+ "liblaji",
+]
+
+[[package]]
 name = "lajios-kernel"
 version = "0.3.0"
 dependencies = [
  "hal-aarch64",
  "lajios-abi",
  "lajios-drivers",
+]
+
+[[package]]
+name = "liblaji"
+version = "0.1.0"
+dependencies = [
+ "lajios-abi",
 ]

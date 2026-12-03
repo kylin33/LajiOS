@@ -1,0 +1,7 @@
+[package]
+name = "liblaji"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lajios-abi = { path = "../../crates/lajios-abi" }

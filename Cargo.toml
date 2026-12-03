@@ -5,6 +5,8 @@ members = [
     "crates/hal-aarch64",
     "crates/drivers",
     "kernel",
+    "user/liblaji",
+    "user/apps/hello",
 ]
 default-members = ["kernel"]
 

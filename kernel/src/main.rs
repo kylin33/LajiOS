@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod async_rt;
 mod console;
+mod elf;
 mod mm;
 mod task;
 mod trap;
