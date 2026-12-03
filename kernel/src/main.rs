@@ -42,7 +42,7 @@ async fn shell_task() {
                 let cmd = line.trim();
                 match cmd {
                     "" => {}
-                    "help" => kprintln!("Commands: help, ticks, heap, bg, user, fault"),
+                    "help" => kprintln!("Commands: help, ticks, heap, frames, bg, user, fault"),
                     "ticks" => kprintln!("Timer ticks: {}", timer::ticks()),
                     "heap" => {
                         let (free, blocks) = mm::heap::stats();
@@ -59,6 +59,15 @@ async fn shell_task() {
                     "fault" => {
                         let code = user::run_fault_demo();
                         kprintln!("Kernel survived user fault! (exit_code={})", code);
+                    }
+                    "frames" => {
+                        let (in_use, recycled, remaining) = mm::frame::stats();
+                        kprintln!(
+                            "Frames: in_use={}, recycled={}, remaining_bump={}",
+                            in_use,
+                            recycled,
+                            remaining
+                        );
                     }
                     _ => kprintln!("Unknown command: '{}'", cmd),
                 }

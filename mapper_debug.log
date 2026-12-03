@@ -1,0 +1,5 @@
+[INFO][main][34] Mapper Version 1.0.0.0_B010 (PICO_1.0) 221230032147ce09523(CPU) (INST_2.0.9)
+[ERROR][FileCheck][2057] /workspace/zen_model/onnx_model/sc285sl_ag.npu_nr_b5l1n_test.20261127-155633.1088x1920.4095to32767.onnx is not a file!
+[ERROR][ParseCfgProtoFile][215] Run failed, error code 0x0001001b.
+[ERROR][ParseCommandLine][2237] Run failed, error code 0x0001001b.
+[ERROR][main][49] Run failed, error code 0x0001001b.

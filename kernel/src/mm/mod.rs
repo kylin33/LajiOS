@@ -1,3 +1,4 @@
+pub mod address_space;
 pub mod frame;
 pub mod heap;
 
@@ -62,9 +63,11 @@ pub fn init() {
     kprintln!("Kernel heap initialized: {} KiB", HEAP_SIZE / 1024);
 }
 
-pub fn map_page(va: VirtAddr, pa: PhysAddr, flags: u64) {
-    let l0_pa = KERNEL_L0.lock().expect("MMU not initialized");
-    let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
-    mmu::map_4k(root, va, pa, flags, frame::alloc_frame);
-    mmu::flush_tlb();
+pub fn kernel_l0() -> PhysAddr {
+    KERNEL_L0.lock().expect("MMU not initialized")
+}
+
+/// 切回纯内核地址空间（用户进程退出后、Drop AddressSpace 前必须调用）
+pub fn activate_kernel_space() {
+    mmu::switch_ttbr0(kernel_l0());
 }

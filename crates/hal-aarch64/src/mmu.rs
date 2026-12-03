@@ -156,3 +156,44 @@ pub fn flush_tlb() {
         asm!("dsb ish", "tlbi vmalle1", "dsb ish", "isb", options(nomem, nostack));
     }
 }
+
+/// 初始化独立用户地址空间的根页表：共享内核 L1[0] (MMIO) 与 L1[1] (RAM)，隔离 L1[2..]
+pub fn init_user_root(user_l0_pa: PhysAddr, user_l1_pa: PhysAddr, kernel_l0_pa: PhysAddr) {
+    unsafe {
+        let kernel_l0 = &*(kernel_l0_pa.as_usize() as *const PageTable);
+        let kernel_l1_pa = kernel_l0.entries[0]
+            .next_table()
+            .expect("kernel L0[0] missing");
+        let kernel_l1 = &*(kernel_l1_pa.as_usize() as *const PageTable);
+
+        let user_l0 = &mut *(user_l0_pa.as_usize() as *mut PageTable);
+        let user_l1 = &mut *(user_l1_pa.as_usize() as *mut PageTable);
+
+        user_l1.entries[0] = kernel_l1.entries[0];
+        user_l1.entries[1] = kernel_l1.entries[1];
+        user_l0.entries[0] = PageTableEntry::new_table(user_l1_pa);
+    }
+}
+
+/// 读取当前激活的 TTBR0_EL1 物理基址
+pub fn current_ttbr0() -> PhysAddr {
+    let val: u64;
+    unsafe { asm!("mrs {}, ttbr0_el1", out(reg) val, options(nomem, nostack)) };
+    PhysAddr::new((val & 0x0000_FFFF_FFFF_F000) as usize)
+}
+
+/// 切换 TTBR0_EL1 地址空间并刷新 TLB
+pub fn switch_ttbr0(l0_pa: PhysAddr) {
+    unsafe {
+        asm!(
+            "dsb ish",
+            "msr ttbr0_el1, {ttbr0}",
+            "isb",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            ttbr0 = in(reg) l0_pa.as_usize() as u64,
+            options(nomem, nostack)
+        );
+    }
+}

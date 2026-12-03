@@ -1,12 +1,11 @@
 use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 use core::arch::asm;
 
 use hal_aarch64::mmu::{
     FLAGS_USER_CODE, FLAGS_USER_DATA, FLAGS_USER_RODATA, PAGE_SIZE, PhysAddr, VirtAddr,
 };
 
-use crate::mm;
+use crate::mm::address_space::AddressSpace;
 
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
@@ -16,12 +15,6 @@ const PT_LOAD: u32 = 1;
 
 const PF_X: u32 = 1 << 0;
 const PF_W: u32 = 1 << 1;
-
-pub struct LoadedElf {
-    pub entry: usize,
-    /// 记录所有映射给用户态的虚拟地址区间 [start, end)
-    pub mapped_ranges: Vec<(usize, usize)>,
-}
 
 fn read_u16(buf: &[u8], off: usize) -> Result<u16, &'static str> {
     let bytes: [u8; 2] = buf
@@ -51,7 +44,7 @@ fn read_u64(buf: &[u8], off: usize) -> Result<u64, &'static str> {
 }
 
 /// 解析并加载 AArch64 ELF64 二进制到用户虚拟地址空间
-pub fn load(elf: &[u8]) -> Result<LoadedElf, &'static str> {
+pub fn load(space: &mut AddressSpace, elf: &[u8]) -> Result<usize, &'static str>{
     if elf.len() < 64 || elf[0..4] != ELF_MAGIC {
         return Err("Invalid ELF magic");
     }
@@ -68,7 +61,6 @@ pub fn load(elf: &[u8]) -> Result<LoadedElf, &'static str> {
     let phnum = read_u16(elf, 56)? as usize;
 
     let mut allocated_pages: BTreeMap<usize, PhysAddr> = BTreeMap::new();
-    let mut mapped_ranges = Vec::new();
 
     for i in 0..phnum {
         let base = phoff + i * phentsize;
@@ -101,16 +93,16 @@ pub fn load(elf: &[u8]) -> Result<LoadedElf, &'static str> {
 
         let start_page = p_vaddr & !(PAGE_SIZE - 1);
         let end_page = (p_vaddr + p_memsz + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-        mapped_ranges.push((start_page, end_page));
+        space.add_user_range(start_page, end_page);
 
         let file_end_va = p_vaddr + p_filesz;
         let mut page_va = start_page;
 
         while page_va < end_page {
             // 若两个段恰好共享同一页，复用已分配页帧避免覆盖
-            let pa = *allocated_pages.entry(page_va).or_insert_with(|| {
-                mm::frame::alloc_frame().expect("OOM allocating ELF user page")
-            });
+            let pa = *allocated_pages
+                .entry(page_va)
+                .or_insert_with(|| space.alloc_frame());
 
             // 拷贝本页与 [p_vaddr, p_vaddr + p_filesz) 的交集；剩余 .bss 区域已由 alloc_frame 自动清零
             let copy_start_va = page_va.max(p_vaddr);
@@ -128,7 +120,7 @@ pub fn load(elf: &[u8]) -> Result<LoadedElf, &'static str> {
                 }
             }
 
-            mm::map_page(VirtAddr::new(page_va), pa, mmu_flags);
+            space.map_page(VirtAddr::new(page_va), pa, mmu_flags);
             page_va += PAGE_SIZE;
         }
     }
@@ -138,8 +130,5 @@ pub fn load(elf: &[u8]) -> Result<LoadedElf, &'static str> {
         asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nomem, nostack));
     }
 
-    Ok(LoadedElf {
-        entry,
-        mapped_ranges,
-    })
+    Ok(entry)
 }

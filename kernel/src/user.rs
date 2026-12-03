@@ -10,6 +10,7 @@ use hal_aarch64::trap::TrapFrame;
 use lajios_abi::{SysError, SyscallId, encode_result};
 
 use crate::elf;
+use crate::mm::address_space::AddressSpace;
 use crate::{kprint, kprintln};
 
 const USER_STACK_BASE: usize = 0x8010_0000;
@@ -96,39 +97,47 @@ unsafe extern "C" {
     static __user_fault_end: u8;
 }
 
-fn map_user_stack() {
+fn map_user_stack(space: &mut AddressSpace) {
     for i in 0..USER_STACK_PAGES {
-        let pa = crate::mm::frame::alloc_frame().expect("OOM allocating user stack");
-        crate::mm::map_page(VirtAddr::new(USER_STACK_BASE + i * PAGE_SIZE), pa, FLAGS_USER_DATA);
+        let pa = space.alloc_frame();
+        space.map_page(VirtAddr::new(USER_STACK_BASE + i * PAGE_SIZE), pa, FLAGS_USER_DATA);
     }
+    space.add_user_range(USER_STACK_BASE, USER_STACK_TOP);
 }
 
-fn run_at(entry: usize, mut ranges: Vec<(usize, usize)>) -> i64 {
-    map_user_stack();
-    ranges.push((USER_STACK_BASE, USER_STACK_TOP));
-    *ACTIVE_USER_RANGES.lock() = ranges;
+fn run_in_space(mut space: AddressSpace, entry: usize) -> i64 {
+    map_user_stack(&mut space);
+    let owned = space.owned_frame_count();
+    *ACTIVE_USER_RANGES.lock() = space.user_ranges().to_vec();
 
     let mut ret_ctx = KernelReturnCtx::default();
     ACTIVE_RETURN_CTX.store(&mut ret_ctx as *mut KernelReturnCtx as usize, Ordering::Release);
 
+    // 1. 切换到用户专属 TTBR0_EL1，再降权进入 EL0
+    space.activate();
     let exit_code = unsafe { enter_user_mode(&mut ret_ctx, entry, USER_STACK_TOP) };
 
+    // 2. 立刻切回内核页表，然后显式 drop 释放全部私有页表与用户页帧
+    crate::mm::activate_kernel_space();
     ACTIVE_RETURN_CTX.store(0, Ordering::Release);
     ACTIVE_USER_RANGES.lock().clear();
+    drop(space);
+    kprintln!("[MM] Reclaimed {} user frames on process exit.", owned);
+
     cpu::enable_irq();
     exit_code
 }
 
-/// 加载并运行独立编译的 Rust ELF64 应用 (lajios-hello)
 pub fn run_hello_demo() -> i64 {
-    match elf::load(USER_HELLO_ELF) {
-        Ok(loaded) => {
+    let mut space = AddressSpace::new_user();
+    match elf::load(&mut space, USER_HELLO_ELF) {
+        Ok(entry) => {
             kprintln!(
                 "[ELF] Loaded lajios-hello ({} bytes, entry={:#x})",
                 USER_HELLO_ELF.len(),
-                loaded.entry
+                entry
             );
-            run_at(loaded.entry, loaded.mapped_ranges)
+            run_in_space(space, entry)
         }
         Err(e) => {
             kprintln!("[ELF] Failed to load lajios-hello: {}", e);
@@ -142,14 +151,16 @@ pub fn run_fault_demo() -> i64 {
     let end = &raw const __user_fault_end as usize;
     let code = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
 
-    let pa = crate::mm::frame::alloc_frame().expect("OOM allocating fault demo page");
+    let mut space = AddressSpace::new_user();
+    let pa = space.alloc_frame();
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), pa.as_usize() as *mut u8, code.len());
         asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nomem, nostack));
     }
-    crate::mm::map_page(VirtAddr::new(FAULT_CODE_VA), pa, FLAGS_USER_CODE);
+    space.map_page(VirtAddr::new(FAULT_CODE_VA), pa, FLAGS_USER_CODE);
+    space.add_user_range(FAULT_CODE_VA, FAULT_CODE_VA + PAGE_SIZE);
 
-    run_at(FAULT_CODE_VA, alloc::vec![(FAULT_CODE_VA, FAULT_CODE_VA + PAGE_SIZE)])
+    run_in_space(space, FAULT_CODE_VA)
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
