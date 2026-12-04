@@ -4,6 +4,7 @@ use core::ops::BitOr;
 
 /// 每个用户进程启动时默认预分配的控制台输出句柄
 pub const CONSOLE_HANDLE: u32 = 1;
+pub const IPC_HANDLE: u32 = 2;
 
 /// LajiOS Native 系统调用号
 #[repr(u64)]
@@ -77,6 +78,7 @@ pub enum SysError {
     OutOfMemory = -6,
     InvalidHandle = -7,
     NotSupported = -8,
+    PeerClosed = -9,
 }
 
 impl SysError {
@@ -94,6 +96,7 @@ impl SysError {
             -6 => Some(Self::OutOfMemory),
             -7 => Some(Self::InvalidHandle),
             -8 => Some(Self::NotSupported),
+            -9 => Some(Self::PeerClosed),
             _ => None,
         }
     }

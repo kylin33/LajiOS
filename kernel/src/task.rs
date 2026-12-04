@@ -1,20 +1,22 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hal_aarch64::{cpu, gic, timer};
+use hal_aarch64::cpu;
+use hal_aarch64::mmu::{self, PhysAddr};
 use hal_aarch64::sync::SpinLock;
-use hal_aarch64::mmu::*;
-use hal_aarch64::trap::TrapFrame;
 
-use crate::{kprint, kprintln};
+use crate::cap::HandleTable;
+use crate::kprintln;
+use crate::mm;
+use crate::mm::address_space::AddressSpace;
 
-const KERNEL_STACK_SIZE: usize = 16 * 1024; // 每个内核线程 16 KiB 独立栈
+const KERNEL_STACK_SIZE: usize = 16 * 1024;
 
-/// AArch64 被调用者保存寄存器上下文（总大小 13 * 8 = 104 字节）
 #[repr(C)]
 #[derive(Default)]
 struct TaskContext {
@@ -28,8 +30,8 @@ struct TaskContext {
     x26: u64,
     x27: u64,
     x28: u64,
-    x29: u64, // fp
-    x30: u64, // lr
+    x29: u64,
+    x30: u64,
     sp: u64,
 }
 
@@ -38,7 +40,6 @@ global_asm!(
     .section .text
     .global switch_context
 switch_context:
-    // 保存当前任务上下文到 x0 (prev)
     stp x19, x20, [x0, #0]
     stp x21, x22, [x0, #16]
     stp x23, x24, [x0, #32]
@@ -48,7 +49,6 @@ switch_context:
     mov x9, sp
     str x9, [x0, #96]
 
-    // 从 x1 (next) 恢复下一个任务上下文
     ldp x19, x20, [x1, #0]
     ldp x21, x22, [x1, #16]
     ldp x23, x24, [x1, #32]
@@ -57,13 +57,13 @@ switch_context:
     ldp x29, x30, [x1, #80]
     ldr x9, [x1, #96]
     mov sp, x9
-
     ret
 
     .global task_entry_trampoline
 task_entry_trampoline:
-    // 新任务首次被调度时，x19 中存放着 Rust 入口函数地址
+    // x19 = 适配入口函数地址, x20 = 附带参数
     mov x0, x19
+    mov x1, x20
     bl rust_task_entry
     "#
 );
@@ -73,18 +73,32 @@ unsafe extern "C" {
     fn task_entry_trampoline();
 }
 
+pub struct UserProcessState {
+    pub space: AddressSpace,
+    pub handles: Arc<SpinLock<HandleTable>>,
+    pub user_ranges: Arc<Vec<(usize, usize)>>,
+}
+
 struct Task {
     id: u64,
     name: &'static str,
     ctx: TaskContext,
-    /// 启动线程 (Task 0) 复用 linker.ld 的启动栈，为 None；其余线程持有堆上独立栈
     _stack: Option<Box<[u8]>>,
+    user: Option<UserProcessState>,
+}
+
+impl Task {
+    fn l0_pa(&self) -> PhysAddr {
+        self.user
+            .as_ref()
+            .map(|u| u.space.l0_pa())
+            .unwrap_or_else(mm::kernel_l0)
+    }
 }
 
 struct Scheduler {
     current: Option<Box<Task>>,
     ready_queue: VecDeque<Box<Task>>,
-    /// 延迟回收已退出任务的栈，避免释放当前正在使用的栈
     dead_tasks: Vec<Box<Task>>,
 }
 
@@ -101,27 +115,31 @@ impl Scheduler {
 static NEXT_TID: AtomicU64 = AtomicU64::new(1);
 static SCHEDULER: SpinLock<Scheduler> = SpinLock::new(Scheduler::new());
 
-/// 将当前启动执行流注册为 0 号主线程 (boot/idle)
 pub fn init() {
     let boot_task = Box::new(Task {
         id: 0,
         name: "idle",
         ctx: TaskContext::default(),
         _stack: None,
+        user: None,
     });
     SCHEDULER.lock().current = Some(boot_task);
     kprintln!("Task scheduler initialized (boot task = #0).");
 }
 
-/// 创建一个新的内核线程并加入就绪队列
-pub fn spawn(name: &'static str, entry: fn()) {
+fn spawn_internal(
+    name: &'static str,
+    adapter: fn(usize),
+    arg: usize,
+    user: Option<UserProcessState>,
+) -> u64 {
     let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
     let stack = vec![0u8; KERNEL_STACK_SIZE].into_boxed_slice();
-    // 栈向下增长，且 AArch64 强制要求 SP 16 字节对齐
     let stack_top = (stack.as_ptr() as usize + stack.len()) & !0xF;
 
     let mut ctx = TaskContext::default();
-    ctx.x19 = entry as usize as u64;
+    ctx.x19 = adapter as usize as u64;
+    ctx.x20 = arg as u64;
     ctx.x30 = task_entry_trampoline as *const () as usize as u64;
     ctx.sp = stack_top as u64;
 
@@ -130,27 +148,82 @@ pub fn spawn(name: &'static str, entry: fn()) {
         name,
         ctx,
         _stack: Some(stack),
+        user,
     });
 
     SCHEDULER.lock().ready_queue.push_back(task);
+    id
+}
+
+fn kernel_thread_adapter(entry_addr: usize) {
+    let entry: fn() = unsafe { core::mem::transmute(entry_addr) };
+    entry();
+}
+
+pub fn spawn(name: &'static str, entry: fn()) {
+    let id = spawn_internal(name, kernel_thread_adapter, entry as usize, None);
     kprintln!("Spawned kernel task #{} ({})", id, name);
 }
 
-/// 触发一次轮转调度（可由时钟中断抢占调用，也可由任务主动 yield 调用）
+pub fn spawn_user(
+    name: &'static str,
+    space: AddressSpace,
+    handles: HandleTable,
+    entry_va: usize,
+) -> u64 {
+    let user_ranges = Arc::new(space.user_ranges().to_vec());
+    let state = UserProcessState {
+        space,
+        handles: Arc::new(SpinLock::new(handles)),
+        user_ranges,
+    };
+    let id = spawn_internal(name, crate::user::user_task_entry, entry_va, Some(state));
+    kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
+    id
+}
+
+pub fn current_handles() -> Option<Arc<SpinLock<HandleTable>>> {
+    SCHEDULER
+        .lock()
+        .current
+        .as_ref()
+        .and_then(|t| t.user.as_ref())
+        .map(|u| Arc::clone(&u.handles))
+}
+
+pub fn current_user_ranges() -> Option<Arc<Vec<(usize, usize)>>> {
+    SCHEDULER
+        .lock()
+        .current
+        .as_ref()
+        .and_then(|t| t.user.as_ref())
+        .map(|u| Arc::clone(&u.user_ranges))
+}
+
+pub fn current_name() -> &'static str {
+    SCHEDULER
+        .lock()
+        .current
+        .as_ref()
+        .map(|t| t.name)
+        .unwrap_or("<none>")
+}
+
 pub fn schedule() {
-    // 整个上下文切换过程必须屏蔽本地 IRQ
     let saved_daif = cpu::disable_irq_save();
 
-    let switch_pair = {
+    let (reap_list, switch_info) = {
         let mut sched = SCHEDULER.lock();
-        // 安全回收之前已退出任务的栈内存
-        sched.dead_tasks.clear();
+        let reap: Vec<Box<Task>> = sched.dead_tasks.drain(..).collect();
 
         if sched.current.is_none() || sched.ready_queue.is_empty() {
-            None
+            (reap, None)
         } else {
             let prev = sched.current.take().unwrap();
             let next = sched.ready_queue.pop_front().unwrap();
+
+            let prev_l0 = prev.l0_pa();
+            let next_l0 = next.l0_pa();
 
             sched.ready_queue.push_back(prev);
             let prev_ctx = &mut sched.ready_queue.back_mut().unwrap().ctx as *mut TaskContext;
@@ -158,11 +231,17 @@ pub fn schedule() {
             sched.current = Some(next);
             let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
 
-            Some((prev_ctx, next_ctx))
+            (reap, Some((prev_ctx, next_ctx, prev_l0, next_l0)))
         }
-    }; // 此处释放 SCHEDULER 锁，避免持锁切换导致死锁
+    };
 
-    if let Some((prev_ctx, next_ctx)) = switch_pair {
+    // 在锁外安全释放已退出任务的栈、句柄表（触发 IPC PeerClosed）和 AddressSpace（回收物理页帧）
+    drop(reap_list);
+
+    if let Some((prev_ctx, next_ctx, prev_l0, next_l0)) = switch_info {
+        if next_l0 != prev_l0 {
+            mmu::switch_ttbr0(next_l0);
+        }
         unsafe {
             switch_context(prev_ctx, next_ctx);
         }
@@ -171,35 +250,29 @@ pub fn schedule() {
     cpu::restore_daif(saved_daif);
 }
 
-/// 任务主动让出 CPU
 pub fn yield_now() {
     schedule();
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_task_entry(entry_addr: usize) -> ! {
-    // 首次进入新任务时主动开启 IRQ，确保能被时钟抢占
+extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
     cpu::enable_irq();
-
-    let entry: fn() = unsafe { core::mem::transmute(entry_addr) };
-    entry();
-
+    let adapter: fn(usize) = unsafe { core::mem::transmute(adapter_addr) };
+    adapter(arg);
     exit_current();
 }
 
-/// 当前任务执行完毕，移入延迟回收队列并永久切出
-fn exit_current() -> ! {
+pub fn exit_current() -> ! {
     cpu::disable_irq_save();
 
-    let (old_ctx, next_ctx) = {
+    let (old_ctx, next_ctx, next_l0) = {
         let mut sched = SCHEDULER.lock();
         let old = sched.current.take().expect("no current task to exit");
-        kprintln!("[TASK] #{} ({}) exited.", old.id, old.name);
-
         let next = sched
             .ready_queue
             .pop_front()
-            .expect("no runnable task left (idle task missing)");
+            .expect("no runnable task left");
+        let next_l0 = next.l0_pa();
 
         sched.dead_tasks.push(old);
         let old_ctx = &mut sched.dead_tasks.last_mut().unwrap().ctx as *mut TaskContext;
@@ -207,9 +280,11 @@ fn exit_current() -> ! {
         sched.current = Some(next);
         let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
 
-        (old_ctx, next_ctx)
+        (old_ctx, next_ctx, next_l0)
     };
 
+    // 先切换 TTBR0_EL1，确保旧进程的页表不再处于激活状态
+    mmu::switch_ttbr0(next_l0);
     unsafe {
         switch_context(old_ctx, next_ctx);
     }

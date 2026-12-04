@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lajios-ipc-demo"
+version = "0.1.0"
+dependencies = [
+ "liblaji",
+]
+
+[[package]]
 name = "lajios-kernel"
 version = "0.3.0"
 dependencies = [

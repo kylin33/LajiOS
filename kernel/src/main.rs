@@ -12,6 +12,7 @@ mod trap;
 mod user;
 mod cap;
 mod vfs;
+mod ipc;
 
 use alloc::string::String;
 use core::panic::PanicInfo;
@@ -44,7 +45,10 @@ async fn shell_task() {
                 let cmd = line.trim();
                 match cmd {
                     "" => {}
-                    "help" => kprintln!("Commands: help, ticks, heap, frames, ls, bg, user, fault"),
+                    "help" => kprintln!("Commands: help, ticks, heap, frames, ls, bg, user, fault, ipc"),
+                    "user" => user::spawn_hello_demo(),
+                    "fault" => user::spawn_fault_demo(),
+                    "ipc" => user::spawn_ipc_demo(),
                     "ls" => {
                         for (path, size) in vfs::list_files() {
                             kprintln!("  {} ({} bytes)", path, size);
@@ -59,14 +63,6 @@ async fn shell_task() {
                         "Background preemptive thread counter: {}",
                         BG_COUNTER.load(Ordering::Relaxed)
                     ),
-                    "user" => {
-                        let code = user::run_hello_demo();
-                        kprintln!("Returned to EL1 shell (exit_code={})", code);
-                    }
-                    "fault" => {
-                        let code = user::run_fault_demo();
-                        kprintln!("Kernel survived user fault! (exit_code={})", code);
-                    }
                     "frames" => {
                         let (in_use, recycled, remaining) = mm::frame::stats();
                         kprintln!(

@@ -7,6 +7,7 @@ members = [
     "kernel",
     "user/liblaji",
     "user/apps/hello",
+    "user/apps/ipc_demo",
 ]
 default-members = ["kernel"]
 

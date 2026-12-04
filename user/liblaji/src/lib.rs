@@ -4,7 +4,7 @@ use core::arch::asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 
-pub use lajios_abi::{CONSOLE_HANDLE, Rights, SysError, SyscallId};
+pub use lajios_abi::{CONSOLE_HANDLE, IPC_HANDLE, Rights, SysError, SyscallId};
 use lajios_abi::decode_result;
 
 #[macro_export]
@@ -124,6 +124,31 @@ impl File {
 }
 
 impl Drop for File {
+    fn drop(&mut self) {
+        let _ = close_handle(self.handle);
+    }
+}
+
+/// RAII 双向 IPC 通道封装
+pub struct Channel {
+    handle: u32,
+}
+
+impl Channel {
+    pub const fn from_raw(handle: u32) -> Self {
+        Self { handle }
+    }
+
+    pub fn send(&self, data: &[u8]) -> Result<usize, SysError> {
+        write_handle(self.handle, data)
+    }
+
+    pub fn recv(&self, buf: &mut [u8]) -> Result<usize, SysError> {
+        read_handle(self.handle, buf)
+    }
+}
+
+impl Drop for Channel {
     fn drop(&mut self) {
         let _ = close_handle(self.handle);
     }

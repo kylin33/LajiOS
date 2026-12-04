@@ -1,84 +1,41 @@
-use alloc::vec::Vec;
+use alloc::sync::Arc;
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
-use hal_aarch64::cpu;
 use hal_aarch64::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA, PAGE_SIZE, VirtAddr};
-use hal_aarch64::sync::SpinLock;
 use hal_aarch64::timer;
 use hal_aarch64::trap::TrapFrame;
-use lajios_abi::{Rights, SysError, SyscallId, encode_result};
+use lajios_abi::{IPC_HANDLE, Rights, SysError, SyscallId, encode_result};
+
 use crate::cap::{HandleTable, KernelObject, OpenFile};
+use crate::elf;
+use crate::ipc::{self, ChannelEndpoint};
+use crate::kprintln;
+use crate::mm::address_space::AddressSpace;
+use crate::task;
 use crate::vfs;
 
-use crate::elf;
-use crate::mm::address_space::AddressSpace;
-use crate::{kprint, kprintln};
-
 const USER_STACK_BASE: usize = 0x8010_0000;
-const USER_STACK_PAGES: usize = 4; // 16 KiB 用户栈
+const USER_STACK_PAGES: usize = 4;
 const USER_STACK_TOP: usize = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
-
 const FAULT_CODE_VA: usize = 0x8008_0000;
 
-/// 嵌入独立编译的 Rust EL0 ELF64 二进制
 static USER_HELLO_ELF: &[u8] = include_bytes!(env!("USER_HELLO_ELF"));
-
-#[repr(C)]
-#[derive(Default)]
-struct KernelReturnCtx {
-    x19: u64,
-    x20: u64,
-    x21: u64,
-    x22: u64,
-    x23: u64,
-    x24: u64,
-    x25: u64,
-    x26: u64,
-    x27: u64,
-    x28: u64,
-    x29: u64,
-    x30: u64,
-    sp: u64,
-}
-
-static ACTIVE_RETURN_CTX: AtomicUsize = AtomicUsize::new(0);
-static ACTIVE_USER_RANGES: SpinLock<Vec<(usize, usize)>> = SpinLock::new(Vec::new());
-static ACTIVE_HANDLES: SpinLock<Option<HandleTable>> = SpinLock::new(None);
+static USER_IPC_SERVER_ELF: &[u8] = include_bytes!(env!("USER_IPC_SERVER_ELF"));
+static USER_IPC_CLIENT_ELF: &[u8] = include_bytes!(env!("USER_IPC_CLIENT_ELF"));
 
 global_asm!(
     r#"
     .section .text
     .global enter_user_mode
 enter_user_mode:
-    stp x19, x20, [x0, #0]
-    stp x21, x22, [x0, #16]
-    stp x23, x24, [x0, #32]
-    stp x25, x26, [x0, #48]
-    stp x27, x28, [x0, #64]
-    stp x29, x30, [x0, #80]
-    mov x9, sp
-    str x9, [x0, #96]
-
-    msr sp_el0, x2
-    msr elr_el1, x1
+    // 写系统寄存器前先关本地 IRQ，防止中途中断破坏 elr_el1/spsr_el1
+    // eret 会根据 spsr_el1=0 原子地切回 EL0 并重新开启 IRQ
+    msr daifset, #2
+    msr sp_el0, x1
+    msr elr_el1, x0
     msr spsr_el1, xzr
     eret
 
-    .global return_to_kernel
-return_to_kernel:
-    ldp x19, x20, [x0, #0]
-    ldp x21, x22, [x0, #16]
-    ldp x23, x24, [x0, #32]
-    ldp x25, x26, [x0, #48]
-    ldp x27, x28, [x0, #64]
-    ldp x29, x30, [x0, #80]
-    ldr x9, [x0, #96]
-    mov sp, x9
-    mov x0, x1
-    ret
-
-    // 保留越权测试：故意读取内核 .text (0x4008_0000)
     .balign 4
     .global __user_fault_start
     .global __user_fault_end
@@ -94,10 +51,16 @@ __user_fault_end:
 );
 
 unsafe extern "C" {
-    fn enter_user_mode(ctx: *mut KernelReturnCtx, entry: usize, user_sp: usize) -> i64;
-    fn return_to_kernel(ctx: *const KernelReturnCtx, exit_code: i64) -> !;
+    fn enter_user_mode(entry: usize, user_sp: usize) -> !;
     static __user_fault_start: u8;
     static __user_fault_end: u8;
+}
+
+/// 由 task::spawn_user 启动后的内核态跳板：直接降权进入 EL0
+pub fn user_task_entry(entry_va: usize) {
+    unsafe {
+        enter_user_mode(entry_va, USER_STACK_TOP);
+    }
 }
 
 fn map_user_stack(space: &mut AddressSpace) {
@@ -108,54 +71,30 @@ fn map_user_stack(space: &mut AddressSpace) {
     space.add_user_range(USER_STACK_BASE, USER_STACK_TOP);
 }
 
-fn run_in_space(mut space: AddressSpace, entry: usize) -> i64 {
-    map_user_stack(&mut space);
-    let owned = space.owned_frame_count();
-    *ACTIVE_USER_RANGES.lock() = space.user_ranges().to_vec();
-
-    let mut ret_ctx = KernelReturnCtx::default();
-    ACTIVE_RETURN_CTX.store(&mut ret_ctx as *mut KernelReturnCtx as usize, Ordering::Release);
-
-    // 1. 切换到用户专属 TTBR0_EL1，再降权进入 EL0
-    *ACTIVE_USER_RANGES.lock() = space.user_ranges().to_vec();
-    *ACTIVE_HANDLES.lock() = Some(HandleTable::new_with_console());
-    space.activate();
-    let exit_code = unsafe { enter_user_mode(&mut ret_ctx, entry, USER_STACK_TOP) };
-    crate::mm::activate_kernel_space();
-    ACTIVE_RETURN_CTX.store(0, Ordering::Release);
-    ACTIVE_USER_RANGES.lock().clear();
-    *ACTIVE_HANDLES.lock() = None;
-
-    // 2. 立刻切回内核页表，然后显式 drop 释放全部私有页表与用户页帧
-    crate::mm::activate_kernel_space();
-    ACTIVE_RETURN_CTX.store(0, Ordering::Release);
-    ACTIVE_USER_RANGES.lock().clear();
-    drop(space);
-    kprintln!("[MM] Reclaimed {} user frames on process exit.", owned);
-
-    cpu::enable_irq();
-    exit_code
-}
-
-pub fn run_hello_demo() -> i64 {
+fn spawn_elf(name: &'static str, elf_bytes: &[u8], channel: Option<Arc<ChannelEndpoint>>) {
     let mut space = AddressSpace::new_user();
-    match elf::load(&mut space, USER_HELLO_ELF) {
-        Ok(entry) => {
-            kprintln!(
-                "[ELF] Loaded lajios-hello ({} bytes, entry={:#x})",
-                USER_HELLO_ELF.len(),
-                entry
-            );
-            run_in_space(space, entry)
+    let entry = match elf::load(&mut space, elf_bytes) {
+        Ok(e) => e,
+        Err(err) => {
+            kprintln!("[ELF] Failed to load {}: {}", name, err);
+            return;
         }
-        Err(e) => {
-            kprintln!("[ELF] Failed to load lajios-hello: {}", e);
-            -1
-        }
+    };
+    map_user_stack(&mut space);
+
+    let mut handles = HandleTable::new_with_console();
+    if let Some(ep) = channel {
+        handles.insert_fixed(IPC_HANDLE, KernelObject::Channel(ep), Rights::READ | Rights::WRITE);
     }
+
+    task::spawn_user(name, space, handles, entry);
 }
 
-pub fn run_fault_demo() -> i64 {
+pub fn spawn_hello_demo() {
+    spawn_elf("lajios-hello", USER_HELLO_ELF, None);
+}
+
+pub fn spawn_fault_demo() {
     let start = &raw const __user_fault_start as usize;
     let end = &raw const __user_fault_end as usize;
     let code = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
@@ -168,26 +107,26 @@ pub fn run_fault_demo() -> i64 {
     }
     space.map_page(VirtAddr::new(FAULT_CODE_VA), pa, FLAGS_USER_CODE);
     space.add_user_range(FAULT_CODE_VA, FAULT_CODE_VA + PAGE_SIZE);
+    map_user_stack(&mut space);
 
-    run_in_space(space, FAULT_CODE_VA)
+    task::spawn_user("fault-demo", space, HandleTable::new_with_console(), FAULT_CODE_VA);
+}
+
+/// 创建一对 IPC Channel，并同时拉起独立的 EL0 Server 与 Client 进程
+pub fn spawn_ipc_demo() {
+    let (ep_server, ep_client) = ipc::create_pair();
+    spawn_elf("ipc-server", USER_IPC_SERVER_ELF, Some(ep_server));
+    spawn_elf("ipc-client", USER_IPC_CLIENT_ELF, Some(ep_client));
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
     let Some(end) = ptr.checked_add(len) else {
         return false;
     };
-    ACTIVE_USER_RANGES
-        .lock()
-        .iter()
-        .any(|&(start, stop)| ptr >= start && end <= stop)
-}
-
-fn exit_user_to_kernel(exit_code: i64) -> ! {
-    let ctx_ptr = ACTIVE_RETURN_CTX.load(Ordering::Acquire) as *const KernelReturnCtx;
-    assert!(!ctx_ptr.is_null(), "No active kernel return context");
-    unsafe {
-        return_to_kernel(ctx_ptr, exit_code);
-    }
+    let Some(ranges) = task::current_user_ranges() else {
+        return false;
+    };
+    ranges.iter().any(|&(start, stop)| ptr >= start && end <= stop)
 }
 
 pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
@@ -203,16 +142,13 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     if !is_valid_user_range(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else {
-                        let obj = ACTIVE_HANDLES
-                            .lock()
-                            .as_ref()
+                        let obj = task::current_handles()
                             .ok_or(SysError::InvalidHandle)
-                            .and_then(|t| t.get(handle, Rights::WRITE));
+                            .and_then(|t| t.lock().get(handle, Rights::WRITE));
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match obj {
-                            Ok(KernelObject::File(file)) => {
-                                let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-                                file.write(slice)
-                            }
+                            Ok(KernelObject::File(file)) => file.write(slice),
+                            Ok(KernelObject::Channel(ep)) => ep.send(slice),
                             Err(e) => Err(e),
                         }
                     }
@@ -224,16 +160,13 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     if !is_valid_user_range(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else {
-                        let obj = ACTIVE_HANDLES
-                            .lock()
-                            .as_ref()
+                        let obj = task::current_handles()
                             .ok_or(SysError::InvalidHandle)
-                            .and_then(|t| t.get(handle, Rights::READ));
+                            .and_then(|t| t.lock().get(handle, Rights::READ));
+                        let buf = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) };
                         match obj {
-                            Ok(KernelObject::File(file)) => {
-                                let buf = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) };
-                                file.read(buf)
-                            }
+                            Ok(KernelObject::File(file)) => file.read(buf),
+                            Ok(KernelObject::Channel(ep)) => ep.recv(buf),
                             Err(e) => Err(e),
                         }
                     }
@@ -251,10 +184,10 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match core::str::from_utf8(slice) {
-                            Ok(path) => vfs::open(path, create).map(|node| {
-                                let obj = KernelObject::File(alloc::sync::Arc::new(OpenFile::new(node)));
-                                let mut guard = ACTIVE_HANDLES.lock();
-                                guard.as_mut().unwrap().insert(obj, rights) as usize
+                            Ok(path) => vfs::open(path, create).and_then(|node| {
+                                let table = task::current_handles().ok_or(SysError::InvalidHandle)?;
+                                let obj = KernelObject::File(Arc::new(OpenFile::new(node)));
+                                Ok(table.lock().insert(obj, rights) as usize)
                             }),
                             Err(_) => Err(SysError::InvalidUtf8),
                         }
@@ -262,33 +195,34 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                 }
                 Ok(SyscallId::Close) => {
                     let handle = frame.regs[0] as u32;
-                    let mut guard = ACTIVE_HANDLES.lock();
-                    match guard.as_mut() {
-                        Some(table) => table.close(handle).map(|()| 0),
-                        None => Err(SysError::InvalidHandle),
-                    }
+                    task::current_handles()
+                        .ok_or(SysError::InvalidHandle)
+                        .and_then(|t| t.lock().close(handle))
+                        .map(|()| 0)
                 }
                 Ok(SyscallId::GetTicks) => Ok(timer::ticks() as usize),
                 Ok(SyscallId::Exit) => {
                     let code = frame.regs[0] as i64;
-                    kprintln!("[KERNEL] User process exited cleanly with code {}", code);
-                    exit_user_to_kernel(code);
+                    kprintln!(
+                        "[KERNEL] Process '{}' exited cleanly with code {}",
+                        task::current_name(),
+                        code
+                    );
+                    task::exit_current();
                 }
-                Err(err) => {
-                    kprintln!("[SYSCALL] Unknown syscall #{}", frame.regs[8]);
-                    Err(err)
-                }
+                Err(err) => Err(err),
             };
             frame.regs[0] = encode_result(res);
         }
         _ => {
             kprintln!(
-                "[USER FAULT] Killed user process! EC={:#x}, ELR={:#x}, FAR={:#x}",
+                "[USER FAULT] Killed process '{}'! EC={:#x}, ELR={:#x}, FAR={:#x}",
+                task::current_name(),
                 ec,
                 frame.elr,
                 far
             );
-            exit_user_to_kernel(-1);
+            task::exit_current();
         }
     }
 }

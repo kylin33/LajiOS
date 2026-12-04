@@ -5,6 +5,7 @@ use hal_aarch64::sync::SpinLock;
 use lajios_abi::{CONSOLE_HANDLE, Rights, SysError};
 
 use crate::vfs::{self, VfsNode};
+use crate::ipc::ChannelEndpoint;
 
 /// 打开后的文件会话（维护独立读写偏移量）
 pub struct OpenFile {
@@ -39,6 +40,7 @@ impl OpenFile {
 #[derive(Clone)]
 pub enum KernelObject {
     File(Arc<OpenFile>),
+    Channel(Arc<ChannelEndpoint>),
 }
 
 struct HandleEntry {
@@ -73,6 +75,13 @@ impl HandleTable {
         self.next_id += 1;
         self.entries.insert(id, HandleEntry { object, rights });
         id
+    }
+
+    pub fn insert_fixed(&mut self, handle: u32, object: KernelObject, rights: Rights) {
+        self.entries.insert(handle, HandleEntry { object, rights });
+        if self.next_id <= handle {
+            self.next_id = handle + 1;
+        }
     }
 
     /// 查找句柄并强制校验所需能力权限

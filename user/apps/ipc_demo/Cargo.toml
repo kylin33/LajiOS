@@ -1,0 +1,15 @@
+[package]
+name = "lajios-ipc-demo"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "ipc-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "ipc-client"
+path = "src/bin/client.rs"
+
+[dependencies]
+liblaji = { path = "../../liblaji" }

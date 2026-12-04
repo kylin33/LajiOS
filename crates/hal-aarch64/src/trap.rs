@@ -5,7 +5,7 @@ pub struct TrapFrame {
     pub regs: [u64; 31],
     pub elr: u64,
     pub spsr: u64,
-    pub _pad: u64,
+    pub sp_el0: u64,
 }
 
 global_asm!(
@@ -69,15 +69,17 @@ __exception_vectors:
     stp x28, x29, [sp, #224]
     mrs x0, elr_el1
     mrs x1, spsr_el1
+    mrs x2, sp_el0
     stp x30, x0,  [sp, #240]
-    str x1,       [sp, #256]
+    stp x1,  x2,  [sp, #256]
 .endm
 
 .macro RESTORE_CONTEXT
     ldp x30, x0,  [sp, #240]
-    ldr x1,       [sp, #256]
+    ldp x1,  x2,  [sp, #256]
     msr elr_el1,  x0
     msr spsr_el1, x1
+    msr sp_el0,   x2
     ldp x28, x29, [sp, #224]
     ldp x26, x27, [sp, #208]
     ldp x24, x25, [sp, #192]

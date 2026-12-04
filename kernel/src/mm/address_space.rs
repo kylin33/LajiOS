@@ -65,6 +65,10 @@ impl AddressSpace {
     pub fn activate(&self) {
         mmu::switch_ttbr0(self.l0_pa);
     }
+
+    pub fn l0_pa(&self) -> PhysAddr {
+        self.l0_pa
+    }
 }
 
 impl Drop for AddressSpace {
