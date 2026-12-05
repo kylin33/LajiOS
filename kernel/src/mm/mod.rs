@@ -37,6 +37,9 @@ pub fn init() {
     // 2. 分配 L0 根页表
     let l0_pa = frame::alloc_frame().expect("OOM allocating L0 page table");
     let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
+    
+    // 映射 QEMU 传入的 DTB 设备树区域（只读不可执行）
+    identity_map_range(root, 0x4000_0000, text_start, FLAGS_KERNEL_RODATA, frame::alloc_frame);
 
     // 3. 按 W^X 权限映射内核各段与剩余物理内存
     identity_map_range(root, text_start, text_end, FLAGS_KERNEL_CODE, frame::alloc_frame);
@@ -47,6 +50,7 @@ pub fn init() {
     identity_map_range(root, 0x0800_0000, 0x0801_0000, FLAGS_DEVICE, frame::alloc_frame);
     identity_map_range(root, 0x080A_0000, 0x080C_0000, FLAGS_DEVICE, frame::alloc_frame);
     identity_map_range(root, 0x0900_0000, 0x0900_1000, FLAGS_DEVICE, frame::alloc_frame);
+    identity_map_range(root, 0x0a00_0000, 0x0a00_4000, FLAGS_DEVICE, frame::alloc_frame);
 
     // 5. 开启 MMU 与 Cache
     *KERNEL_L0.lock() = Some(l0_pa);
