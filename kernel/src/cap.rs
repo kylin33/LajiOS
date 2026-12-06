@@ -61,7 +61,7 @@ impl HandleTable {
             CONSOLE_HANDLE,
             HandleEntry {
                 object: KernelObject::File(Arc::new(OpenFile::new(vfs::console_node()))),
-                rights: Rights::WRITE,
+                rights: Rights::READ | Rights::WRITE,
             },
         );
         Self {

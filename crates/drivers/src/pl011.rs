@@ -119,3 +119,8 @@ impl Future for RxByteFuture {
         }
     }
 }
+
+/// 非阻塞尝试从接收缓冲区读取一个字节
+pub fn try_read_byte() -> Option<u8> {
+    RX_STATE.lock().buf.pop_front()
+}

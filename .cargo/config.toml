@@ -1,5 +1,2 @@
-[build]
-target = "aarch64-unknown-none-softfloat"
-
-[target.aarch64-unknown-none-softfloat]
-runner = "qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 -nographic -global virtio-mmio.force-legacy=false -drive file=disk.img,if=none,format=raw,id=hd0 -device virtio-blk-device,drive=hd0 -kernel"
+[alias]
+xtask = "run --package xtask --"

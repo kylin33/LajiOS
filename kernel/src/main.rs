@@ -52,9 +52,7 @@ async fn shell_task() {
                     ),
                     cmd if cmd.starts_with("exec ") => {
                         let name = cmd["exec ".len()..].trim();
-                        if !name.is_empty() {
-                            user::exec(name);
-                        }
+                        if let Err(e) = user::exec(name) { kprintln!("[EXEC] Failed: {:?}", e); }
                     }
                     "user" => user::spawn_hello_demo(),
                     "fault" => user::spawn_fault_demo(),

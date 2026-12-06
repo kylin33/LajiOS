@@ -67,24 +67,11 @@ fn map_user_stack(space: &mut AddressSpace) {
     space.add_user_range(USER_STACK_BASE, USER_STACK_TOP);
 }
 
-fn spawn_from_disk(name: &str, channel: Option<Arc<ChannelEndpoint>>) {
-    let elf_bytes = match crate::fs::read_all(name) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            kprintln!("[EXEC] Cannot load '/disk/{}': {}", name, e);
-            return;
-        }
-    };
+fn spawn_from_disk(name: &str, channel: Option<Arc<ChannelEndpoint>>) -> Result<u64, SysError> {
+    let elf_bytes = crate::fs::read_all(name).map_err(|_| SysError::NotFound)?;
 
     let mut space = AddressSpace::new_user();
-    let entry = match elf::load(&mut space, &elf_bytes) {
-        Ok(e) => e,
-        Err(err) => {
-            kprintln!("[ELF] Failed to parse '{}': {}", name, err);
-            return;
-        }
-    };
-    // ELF 已拷贝进独立用户页帧，显式释放临时 Vec 归还内核堆
+    let entry = elf::load(&mut space, &elf_bytes).map_err(|_| SysError::NotSupported)?;
     drop(elf_bytes);
     map_user_stack(&mut space);
 
@@ -93,15 +80,15 @@ fn spawn_from_disk(name: &str, channel: Option<Arc<ChannelEndpoint>>) {
         handles.insert_fixed(IPC_HANDLE, KernelObject::Channel(ep), Rights::READ | Rights::WRITE);
     }
 
-    task::spawn_user(name, space, handles, entry);
+    Ok(task::spawn_user(name, space, handles, entry))
 }
 
-pub fn exec(name: &str) {
-    spawn_from_disk(name, None);
+pub fn exec(name: &str) -> Result<u64, SysError> {
+    spawn_from_disk(name, None)
 }
 
 pub fn spawn_hello_demo() {
-    spawn_from_disk("hello", None);
+    let _ = spawn_from_disk("hello", None);
 }
 
 pub fn spawn_fault_demo() {
@@ -124,8 +111,8 @@ pub fn spawn_fault_demo() {
 
 pub fn spawn_ipc_demo() {
     let (ep_server, ep_client) = ipc::create_pair();
-    spawn_from_disk("ipc-server", Some(ep_server));
-    spawn_from_disk("ipc-client", Some(ep_client));
+    let _ = spawn_from_disk("ipc-server", Some(ep_server));
+    let _ = spawn_from_disk("ipc-client", Some(ep_client));
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
@@ -161,6 +148,16 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                             Err(e) => Err(e),
                         }
                     }
+                }
+                Ok(SyscallId::GetTicks) => Ok(timer::ticks() as usize),
+                Ok(SyscallId::Exit) => {
+                    let code = frame.regs[0] as i64;
+                    kprintln!(
+                        "[KERNEL] Process '{}' exited cleanly with code {}",
+                        task::current_name(),
+                        code
+                    );
+                    task::exit_current(code);
                 }
                 Ok(SyscallId::Read) => {
                     let handle = frame.regs[0] as u32;
@@ -209,15 +206,37 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         .and_then(|t| t.lock().close(handle))
                         .map(|()| 0)
                 }
-                Ok(SyscallId::GetTicks) => Ok(timer::ticks() as usize),
-                Ok(SyscallId::Exit) => {
-                    let code = frame.regs[0] as i64;
-                    kprintln!(
-                        "[KERNEL] Process '{}' exited cleanly with code {}",
-                        task::current_name(),
-                        code
-                    );
-                    task::exit_current();
+                Ok(SyscallId::Spawn) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    if !is_valid_user_range(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(name) => spawn_from_disk(name, None).map(|pid| pid as usize),
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
+                Ok(SyscallId::Wait) => {
+                    let pid = frame.regs[0];
+                    let status_ptr = frame.regs[1] as usize;
+                    if status_ptr != 0
+                        && (!is_valid_user_range(status_ptr, core::mem::size_of::<i64>())
+                            || (status_ptr & 7) != 0)
+                    {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        task::wait_pid(pid).map(|code| {
+                            if status_ptr != 0 {
+                                unsafe {
+                                    (status_ptr as *mut i64).write(code);
+                                }
+                            }
+                            0
+                        })
+                    }
                 }
                 Err(err) => Err(err),
             };
@@ -231,7 +250,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                 frame.elr,
                 far
             );
-            task::exit_current();
+            task::exit_current(-1);
         }
     }
 }

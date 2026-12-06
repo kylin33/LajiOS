@@ -16,6 +16,8 @@ pub enum SyscallId {
     Read = 4,
     Open = 5,
     Close = 6,
+    Spawn = 7,
+    Wait = 8,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -29,6 +31,8 @@ impl TryFrom<u64> for SyscallId {
             4 => Ok(Self::Read),
             5 => Ok(Self::Open),
             6 => Ok(Self::Close),
+            7 => Ok(Self::Spawn),
+            8 => Ok(Self::Wait),
             _ => Err(SysError::InvalidSyscall),
         }
     }

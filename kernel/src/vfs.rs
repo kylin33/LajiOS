@@ -19,8 +19,26 @@ pub trait VfsNode: Send + Sync {
 pub struct ConsoleNode;
 
 impl VfsNode for ConsoleNode {
-    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, SysError> {
-        Err(SysError::NotSupported)
+    fn read_at(&self, _offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if let Some(first) = lajios_drivers::pl011::try_read_byte() {
+                buf[0] = first;
+                let mut n = 1;
+                while n < buf.len() {
+                    if let Some(b) = lajios_drivers::pl011::try_read_byte() {
+                        buf[n] = b;
+                        n += 1;
+                    } else {
+                        break;
+                    }
+                }
+                return Ok(n);
+            }
+            crate::task::yield_now();
+        }
     }
 
     fn write_at(&self, _offset: usize, data: &[u8]) -> Result<usize, SysError> {
@@ -73,6 +91,30 @@ impl VfsNode for TmpFile {
     }
 }
 
+
+struct DynamicTextNode {
+    content: Vec<u8>,
+}
+
+impl VfsNode for DynamicTextNode {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
+        if offset >= self.content.len() {
+            return Ok(0);
+        }
+        let n = (self.content.len() - offset).min(buf.len());
+        buf[..n].copy_from_slice(&self.content[offset..offset + n]);
+        Ok(n)
+    }
+
+    fn write_at(&self, _offset: usize, _data: &[u8]) -> Result<usize, SysError> {
+        Err(SysError::PermissionDenied)
+    }
+
+    fn size(&self) -> usize {
+        self.content.len()
+    }
+}
+
 static TMPFS: SpinLock<BTreeMap<String, Arc<TmpFile>>> = SpinLock::new(BTreeMap::new());
 
 pub fn init() {
@@ -89,6 +131,27 @@ pub fn console_node() -> Arc<dyn VfsNode> {
 }
 
 pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
+    if path == "/sys/files" {
+        let mut text = String::new();
+        for (name, size) in list_files() {
+            use core::fmt::Write;
+            let _ = writeln!(text, "{} ({} bytes)", name, size);
+        }
+        return Ok(Arc::new(DynamicTextNode {
+            content: text.into_bytes(),
+        }));
+    }
+    if path == "/sys/mem" {
+        let (free_heap, blocks) = crate::mm::heap::stats();
+        let (in_use, recycled, remaining) = crate::mm::frame::stats();
+        let text = alloc::format!(
+            "Heap: free={} bytes, blocks={}\nFrames: in_use={}, recycled={}, remaining={}\n",
+            free_heap, blocks, in_use, recycled, remaining
+        );
+        return Ok(Arc::new(DynamicTextNode {
+            content: text.into_bytes(),
+        }));
+    }
     if path == "/dev/console" {
         return Ok(console_node());
     }

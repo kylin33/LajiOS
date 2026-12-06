@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -17,6 +17,8 @@ use crate::mm;
 use crate::mm::address_space::AddressSpace;
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024;
+
+static EXITED_PROCS: SpinLock<BTreeMap<u64, i64>> = SpinLock::new(BTreeMap::new());
 
 #[repr(C)]
 #[derive(Default)]
@@ -260,15 +262,19 @@ extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
     cpu::enable_irq();
     let adapter: fn(usize) = unsafe { core::mem::transmute(adapter_addr) };
     adapter(arg);
-    exit_current();
+    exit_current(0);
 }
 
-pub fn exit_current() -> ! {
+pub fn exit_current(code: i64) -> ! {
     cpu::disable_irq_save();
 
     let (old_ctx, next_ctx, next_l0) = {
         let mut sched = SCHEDULER.lock();
         let old = sched.current.take().expect("no current task to exit");
+        if old.user.is_some() {
+            EXITED_PROCS.lock().insert(old.id, code);
+        }
+
         let next = sched
             .ready_queue
             .pop_front()
@@ -284,10 +290,32 @@ pub fn exit_current() -> ! {
         (old_ctx, next_ctx, next_l0)
     };
 
-    // 先切换 TTBR0_EL1，确保旧进程的页表不再处于激活状态
     mmu::switch_ttbr0(next_l0);
     unsafe {
         switch_context(old_ctx, next_ctx);
     }
     unreachable!("exited task should never be resumed");
+}
+
+pub fn wait_pid(pid: u64) -> Result<i64, lajios_abi::SysError> {
+    loop {
+        if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
+            return Ok(code);
+        }
+        // 若既不在已退出表，也不在就绪/运行中，说明 pid 不存在
+        let alive = {
+            let sched = SCHEDULER.lock();
+            let in_cur = sched.current.as_ref().is_some_and(|t| t.id == pid);
+            let in_q = sched.ready_queue.iter().any(|t| t.id == pid);
+            in_cur || in_q
+        };
+        if !alive {
+            // 再查一次防止竞态刚好退出
+            if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
+                return Ok(code);
+            }
+            return Err(lajios_abi::SysError::NotFound);
+        }
+        yield_now();
+    }
 }

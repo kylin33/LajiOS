@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "xtask",
     "crates/lajios-abi",
     "crates/hal-aarch64",
     "crates/drivers",
@@ -9,7 +10,7 @@ members = [
     "user/apps/hello",
     "user/apps/ipc_demo",
 ]
-default-members = ["kernel"]
+default-members = ["xtask"]
 
 [profile.dev]
 panic = "abort"
