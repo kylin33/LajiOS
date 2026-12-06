@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lajios-init"
+version = "0.1.0"
+dependencies = [
+ "liblaji",
+]
+
+[[package]]
 name = "lajios-ipc-demo"
 version = "0.1.0"
 dependencies = [
@@ -38,6 +45,13 @@ dependencies = [
  "hal-aarch64",
  "lajios-abi",
  "lajios-drivers",
+]
+
+[[package]]
+name = "lajios-shell"
+version = "0.1.0"
+dependencies = [
+ "liblaji",
 ]
 
 [[package]]

@@ -189,3 +189,39 @@ fn panic(info: &PanicInfo) -> ! {
     uprintln!("[EL0 PANIC] {}", info);
     exit(-1);
 }
+
+/// 从默认控制台句柄阻塞读取用户输入
+pub fn read_console(buf: &mut [u8]) -> Result<usize, SysError> {
+    read_handle(CONSOLE_HANDLE, buf)
+}
+
+/// 从 /disk/<name> 启动新的 EL0 子进程，返回其 PID
+pub fn spawn(name: &str) -> Result<u64, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Spawn as u64,
+            inlateout("x0") name.as_ptr() as u64 => raw,
+            in("x1") name.len() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|pid| pid as u64)
+}
+
+/// 阻塞等待指定 PID 进程退出，返回其退出码
+pub fn wait(pid: u64) -> Result<i64, SysError> {
+    let mut status: i64 = 0;
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Wait as u64,
+            inlateout("x0") pid => raw,
+            in("x1") (&mut status as *mut i64) as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| status)
+}

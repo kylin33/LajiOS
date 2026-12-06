@@ -8,10 +8,16 @@ use std::process::{self, Command};
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 
 /// 需要编译的用户态 Cargo 包
-const USER_PACKAGES: &[&str] = &["lajios-hello", "lajios-ipc-demo"];
+const USER_PACKAGES: &[&str] = &[
+    "lajios-init",
+    "lajios-shell",
+    "lajios-hello",
+    "lajios-ipc-demo",
+];
 
-/// 打包进 disk.img 的映射表：(磁盘内文件名, 编译产物二进制名)
 const DISK_FILES: &[(&str, &str)] = &[
+    ("init", "lajios-init"),
+    ("shell", "lajios-shell"),
     ("hello", "lajios-hello"),
     ("ipc-server", "ipc-server"),
     ("ipc-client", "ipc-client"),

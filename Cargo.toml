@@ -9,6 +9,8 @@ members = [
     "user/liblaji",
     "user/apps/hello",
     "user/apps/ipc_demo",
+    "user/services/init",
+    "user/apps/shell",
 ]
 default-members = ["xtask"]
 
