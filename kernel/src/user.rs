@@ -19,10 +19,6 @@ const USER_STACK_PAGES: usize = 4;
 const USER_STACK_TOP: usize = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
 const FAULT_CODE_VA: usize = 0x8008_0000;
 
-static USER_HELLO_ELF: &[u8] = include_bytes!(env!("USER_HELLO_ELF"));
-static USER_IPC_SERVER_ELF: &[u8] = include_bytes!(env!("USER_IPC_SERVER_ELF"));
-static USER_IPC_CLIENT_ELF: &[u8] = include_bytes!(env!("USER_IPC_CLIENT_ELF"));
-
 global_asm!(
     r#"
     .section .text
@@ -71,15 +67,25 @@ fn map_user_stack(space: &mut AddressSpace) {
     space.add_user_range(USER_STACK_BASE, USER_STACK_TOP);
 }
 
-fn spawn_elf(name: &'static str, elf_bytes: &[u8], channel: Option<Arc<ChannelEndpoint>>) {
-    let mut space = AddressSpace::new_user();
-    let entry = match elf::load(&mut space, elf_bytes) {
-        Ok(e) => e,
-        Err(err) => {
-            kprintln!("[ELF] Failed to load {}: {}", name, err);
+fn spawn_from_disk(name: &str, channel: Option<Arc<ChannelEndpoint>>) {
+    let elf_bytes = match crate::fs::read_all(name) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            kprintln!("[EXEC] Cannot load '/disk/{}': {}", name, e);
             return;
         }
     };
+
+    let mut space = AddressSpace::new_user();
+    let entry = match elf::load(&mut space, &elf_bytes) {
+        Ok(e) => e,
+        Err(err) => {
+            kprintln!("[ELF] Failed to parse '{}': {}", name, err);
+            return;
+        }
+    };
+    // ELF 已拷贝进独立用户页帧，显式释放临时 Vec 归还内核堆
+    drop(elf_bytes);
     map_user_stack(&mut space);
 
     let mut handles = HandleTable::new_with_console();
@@ -90,8 +96,12 @@ fn spawn_elf(name: &'static str, elf_bytes: &[u8], channel: Option<Arc<ChannelEn
     task::spawn_user(name, space, handles, entry);
 }
 
+pub fn exec(name: &str) {
+    spawn_from_disk(name, None);
+}
+
 pub fn spawn_hello_demo() {
-    spawn_elf("lajios-hello", USER_HELLO_ELF, None);
+    spawn_from_disk("hello", None);
 }
 
 pub fn spawn_fault_demo() {
@@ -112,11 +122,10 @@ pub fn spawn_fault_demo() {
     task::spawn_user("fault-demo", space, HandleTable::new_with_console(), FAULT_CODE_VA);
 }
 
-/// 创建一对 IPC Channel，并同时拉起独立的 EL0 Server 与 Client 进程
 pub fn spawn_ipc_demo() {
     let (ep_server, ep_client) = ipc::create_pair();
-    spawn_elf("ipc-server", USER_IPC_SERVER_ELF, Some(ep_server));
-    spawn_elf("ipc-client", USER_IPC_CLIENT_ELF, Some(ep_client));
+    spawn_from_disk("ipc-server", Some(ep_server));
+    spawn_from_disk("ipc-client", Some(ep_client));
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {

@@ -3,6 +3,7 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use alloc::string::{String, ToString};
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,7 +82,7 @@ pub struct UserProcessState {
 
 struct Task {
     id: u64,
-    name: &'static str,
+    name: String,
     ctx: TaskContext,
     _stack: Option<Box<[u8]>>,
     user: Option<UserProcessState>,
@@ -118,7 +119,7 @@ static SCHEDULER: SpinLock<Scheduler> = SpinLock::new(Scheduler::new());
 pub fn init() {
     let boot_task = Box::new(Task {
         id: 0,
-        name: "idle",
+        name: "idle".to_string(),
         ctx: TaskContext::default(),
         _stack: None,
         user: None,
@@ -128,7 +129,7 @@ pub fn init() {
 }
 
 fn spawn_internal(
-    name: &'static str,
+    name: &str,
     adapter: fn(usize),
     arg: usize,
     user: Option<UserProcessState>,
@@ -145,7 +146,7 @@ fn spawn_internal(
 
     let task = Box::new(Task {
         id,
-        name,
+        name: name.to_string(),
         ctx,
         _stack: Some(stack),
         user,
@@ -160,13 +161,13 @@ fn kernel_thread_adapter(entry_addr: usize) {
     entry();
 }
 
-pub fn spawn(name: &'static str, entry: fn()) {
+pub fn spawn(name: &str, entry: fn()) {
     let id = spawn_internal(name, kernel_thread_adapter, entry as usize, None);
     kprintln!("Spawned kernel task #{} ({})", id, name);
 }
 
 pub fn spawn_user(
-    name: &'static str,
+    name: &str,
     space: AddressSpace,
     handles: HandleTable,
     entry_va: usize,
@@ -200,13 +201,13 @@ pub fn current_user_ranges() -> Option<Arc<Vec<(usize, usize)>>> {
         .map(|u| Arc::clone(&u.user_ranges))
 }
 
-pub fn current_name() -> &'static str {
+pub fn current_name() -> String {
     SCHEDULER
         .lock()
         .current
         .as_ref()
-        .map(|t| t.name)
-        .unwrap_or("<none>")
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| "<none>".to_string())
 }
 
 pub fn schedule() {

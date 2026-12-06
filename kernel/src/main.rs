@@ -14,6 +14,7 @@ mod cap;
 mod vfs;
 mod ipc;
 mod blk;
+mod fs;
 
 use alloc::string::String;
 use core::panic::PanicInfo;
@@ -47,28 +48,12 @@ async fn shell_task() {
                 match cmd {
                     "" => {}
                     "help" => kprintln!(
-                        "Commands: help, ticks, heap, frames, ls, bg, user, fault, ipc, disk read|write <msg>"
+                        "Commands: help, ticks, heap, frames, ls, bg, exec <name>, user, fault, ipc"
                     ),
-                    "disk read" => {
-                        let mut buf = [0u8; 512];
-                        match blk::read_sector(0, &mut buf) {
-                            Ok(()) => {
-                                let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                                let text = core::str::from_utf8(&buf[..len]).unwrap_or("<binary>");
-                                kprintln!("[DISK] Sector 0: '{}'", text);
-                            }
-                            Err(e) => kprintln!("[DISK] Read error: {}", e),
-                        }
-                    }
-                    cmd if cmd.starts_with("disk write ") => {
-                        let msg = &cmd["disk write ".len()..];
-                        let mut buf = [0u8; 512];
-                        let bytes = msg.as_bytes();
-                        let len = bytes.len().min(511);
-                        buf[..len].copy_from_slice(&bytes[..len]);
-                        match blk::write_sector(0, &buf) {
-                            Ok(()) => kprintln!("[DISK] Wrote {} bytes to sector 0.", len),
-                            Err(e) => kprintln!("[DISK] Write error: {}", e),
+                    cmd if cmd.starts_with("exec ") => {
+                        let name = cmd["exec ".len()..].trim();
+                        if !name.is_empty() {
+                            user::exec(name);
                         }
                     }
                     "user" => user::spawn_hello_demo(),
@@ -130,6 +115,7 @@ pub extern "C" fn rust_main() -> ! {
     mm::init();
     vfs::init();
     blk::init();
+    fs::init();
     task::init();
 
     task::spawn("bg-worker", background_worker);

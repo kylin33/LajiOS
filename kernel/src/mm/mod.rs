@@ -57,8 +57,8 @@ pub fn init() {
     mmu::enable(l0_pa);
     kprintln!("MMU and Caches enabled (L0={:#x})!", l0_pa.as_usize());
 
-    // 6. 分配 1 MiB (256 页) 连续物理内存作为内核堆
-    const HEAP_PAGES: usize = 256;
+    // 6. 分配 4 MiB (1024 页) 连续物理内存作为内核堆
+    const HEAP_PAGES: usize = 1024;
     const HEAP_SIZE: usize = HEAP_PAGES * PAGE_SIZE;
     let heap_start = frame::alloc_contiguous(HEAP_PAGES)
         .expect("OOM allocating kernel heap")

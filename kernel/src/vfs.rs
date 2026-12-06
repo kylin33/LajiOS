@@ -92,6 +92,12 @@ pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
     if path == "/dev/console" {
         return Ok(console_node());
     }
+    if let Some(disk_name) = path.strip_prefix("/disk/") {
+        if create {
+            return Err(SysError::PermissionDenied);
+        }
+        return crate::fs::open(disk_name);
+    }
     if !path.starts_with('/') {
         return Err(SysError::NotFound);
     }
@@ -112,6 +118,13 @@ pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
 
 /// 列出 tmpfs 中的所有文件及大小（供 Shell `ls` 命令查看）
 pub fn list_files() -> Vec<(String, usize)> {
-    let fs = TMPFS.lock();
-    fs.iter().map(|(k, v)| (k.clone(), v.size())).collect()
+    let mut out: Vec<(String, usize)> = TMPFS
+        .lock()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.size()))
+        .collect();
+    for (name, size) in crate::fs::list_files() {
+        out.push((alloc::format!("/disk/{}", name), size));
+    }
+    out
 }
