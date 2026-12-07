@@ -36,6 +36,7 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
             }
             gic::UART_IRQ_ID => {
                 pl011::handle_irq();
+                crate::vfs::notify_console_rx();
                 need_resched = true;
             }
             _ => kprintln!("[IRQ] Unhandled interrupt ID: {}", intid),

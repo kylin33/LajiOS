@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use hal_aarch64::sync::SpinLock;
 use lajios_abi::SysError;
 
-use crate::task;
+use crate::wait_queue::WaitQueue;
 
 #[derive(Copy, Clone)]
 enum Side {
@@ -20,69 +20,69 @@ struct ChannelInner {
     b_closed: bool,
 }
 
-/// 双向消息通道的一个端点；Drop 时自动标记本端关闭，唤醒/通知对端
 pub struct ChannelEndpoint {
     inner: Arc<SpinLock<ChannelInner>>,
+    waiters: Arc<WaitQueue>,
     side: Side,
 }
 
 impl ChannelEndpoint {
     pub fn send(&self, data: &[u8]) -> Result<usize, SysError> {
-        let mut inner = self.inner.lock();
-        let peer_closed = match self.side {
-            Side::A => inner.b_closed,
-            Side::B => inner.a_closed,
-        };
-        if peer_closed {
-            return Err(SysError::PeerClosed);
-        }
+        {
+            let mut inner = self.inner.lock();
+            let peer_closed = match self.side {
+                Side::A => inner.b_closed,
+                Side::B => inner.a_closed,
+            };
+            if peer_closed {
+                return Err(SysError::PeerClosed);
+            }
 
-        let queue = match self.side {
-            Side::A => &mut inner.a_to_b,
-            Side::B => &mut inner.b_to_a,
-        };
-        queue.push_back(data.to_vec());
+            let queue = match self.side {
+                Side::A => &mut inner.a_to_b,
+                Side::B => &mut inner.b_to_a,
+            };
+            queue.push_back(data.to_vec());
+        }
+        self.waiters.wake_all();
         Ok(data.len())
     }
 
     pub fn recv(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        loop {
-            {
-                let mut guard = self.inner.lock();
-                let inner: &mut ChannelInner = &mut *guard; // 只调用一次 deref_mut
+        self.waiters.wait_until(|| {
+            let mut guard = self.inner.lock();
+            let inner = &mut *guard;
+            let (queue, peer_closed) = match self.side {
+                Side::A => (&mut inner.b_to_a, inner.b_closed),
+                Side::B => (&mut inner.a_to_b, inner.a_closed),
+            };
 
-                // 变成真实 &mut ChannelInner 后，编译器就能看穿结构体内部，允许字段拆借：
-                let (queue, peer_closed) = match self.side {
-                    Side::A => (&mut inner.b_to_a, inner.b_closed),
-                    Side::B => (&mut inner.a_to_b, inner.a_closed),
-                };
-
-                if let Some(msg) = queue.pop_front() {
-                    let n = msg.len().min(buf.len());
-                    buf[..n].copy_from_slice(&msg[..n]);
-                    return Ok(n);
-                }
-                if peer_closed {
-                    return Err(SysError::PeerClosed);
-                }
+            if let Some(msg) = queue.pop_front() {
+                let n = msg.len().min(buf.len());
+                buf[..n].copy_from_slice(&msg[..n]);
+                Some(Ok(n))
+            } else if peer_closed {
+                Some(Err(SysError::PeerClosed))
+            } else {
+                None
             }
-            // 释放通道锁后让出 CPU，等待对端进程发送消息或关闭
-            task::yield_now();
-        }
+        })
     }
 }
 
 impl Drop for ChannelEndpoint {
     fn drop(&mut self) {
-        let mut inner = self.inner.lock();
-        match self.side {
-            Side::A => inner.a_closed = true,
-            Side::B => inner.b_closed = true,
+        {
+            let mut inner = self.inner.lock();
+            match self.side {
+                Side::A => inner.a_closed = true,
+                Side::B => inner.b_closed = true,
+            }
         }
+        self.waiters.wake_all();
     }
 }
 
-/// 创建一对相连的双向 IPC 通道端点
 pub fn create_pair() -> (Arc<ChannelEndpoint>, Arc<ChannelEndpoint>) {
     let inner = Arc::new(SpinLock::new(ChannelInner {
         a_to_b: VecDeque::new(),
@@ -90,14 +90,17 @@ pub fn create_pair() -> (Arc<ChannelEndpoint>, Arc<ChannelEndpoint>) {
         a_closed: false,
         b_closed: false,
     }));
+    let waiters = Arc::new(WaitQueue::new());
 
     (
         Arc::new(ChannelEndpoint {
             inner: Arc::clone(&inner),
+            waiters: Arc::clone(&waiters),
             side: Side::A,
         }),
         Arc::new(ChannelEndpoint {
             inner,
+            waiters,
             side: Side::B,
         }),
     )

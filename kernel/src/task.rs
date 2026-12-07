@@ -1,9 +1,9 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use alloc::string::{String, ToString};
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,10 +15,9 @@ use crate::cap::HandleTable;
 use crate::kprintln;
 use crate::mm;
 use crate::mm::address_space::AddressSpace;
+use crate::wait_queue::WaitQueue;
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024;
-
-static EXITED_PROCS: SpinLock<BTreeMap<u64, i64>> = SpinLock::new(BTreeMap::new());
 
 #[repr(C)]
 #[derive(Default)]
@@ -64,7 +63,6 @@ switch_context:
 
     .global task_entry_trampoline
 task_entry_trampoline:
-    // x19 = 适配入口函数地址, x20 = 附带参数
     mov x0, x19
     mov x1, x20
     bl rust_task_entry
@@ -101,7 +99,9 @@ impl Task {
 
 struct Scheduler {
     current: Option<Box<Task>>,
+    idle_task: Option<Box<Task>>,
     ready_queue: VecDeque<Box<Task>>,
+    blocked_tasks: BTreeMap<u64, Box<Task>>,
     dead_tasks: Vec<Box<Task>>,
 }
 
@@ -109,14 +109,26 @@ impl Scheduler {
     const fn new() -> Self {
         Self {
             current: None,
+            idle_task: None,
             ready_queue: VecDeque::new(),
+            blocked_tasks: BTreeMap::new(),
             dead_tasks: Vec::new(),
         }
+    }
+
+    fn take_next(&mut self) -> Box<Task> {
+        self.ready_queue
+            .pop_front()
+            .or_else(|| self.idle_task.take())
+            .expect("no runnable or idle task left")
     }
 }
 
 static NEXT_TID: AtomicU64 = AtomicU64::new(1);
+static IDLE_WFI_COUNT: AtomicU64 = AtomicU64::new(0);
 static SCHEDULER: SpinLock<Scheduler> = SpinLock::new(Scheduler::new());
+static EXITED_PROCS: SpinLock<BTreeMap<u64, i64>> = SpinLock::new(BTreeMap::new());
+static PROC_EXIT_WAITERS: WaitQueue = WaitQueue::new();
 
 pub fn init() {
     let boot_task = Box::new(Task {
@@ -127,7 +139,7 @@ pub fn init() {
         user: None,
     });
     SCHEDULER.lock().current = Some(boot_task);
-    kprintln!("Task scheduler initialized (boot task = #0).");
+    kprintln!("Task scheduler initialized (event-driven blocking, idle = #0).");
 }
 
 fn spawn_internal(
@@ -158,11 +170,13 @@ fn spawn_internal(
     id
 }
 
+#[allow(dead_code)]
 fn kernel_thread_adapter(entry_addr: usize) {
     let entry: fn() = unsafe { core::mem::transmute(entry_addr) };
     entry();
 }
 
+#[allow(dead_code)]
 pub fn spawn(name: &str, entry: fn()) {
     let id = spawn_internal(name, kernel_thread_adapter, entry as usize, None);
     kprintln!("Spawned kernel task #{} ({})", id, name);
@@ -183,6 +197,15 @@ pub fn spawn_user(
     let id = spawn_internal(name, crate::user::user_task_entry, entry_va, Some(state));
     kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
     id
+}
+
+pub fn current_id() -> u64 {
+    SCHEDULER
+        .lock()
+        .current
+        .as_ref()
+        .map(|t| t.id)
+        .unwrap_or(0)
 }
 
 pub fn current_handles() -> Option<Arc<SpinLock<HandleTable>>> {
@@ -212,6 +235,62 @@ pub fn current_name() -> String {
         .unwrap_or_else(|| "<none>".to_string())
 }
 
+pub fn record_idle_wfi() {
+    IDLE_WFI_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 返回 (就绪任务数, 阻塞任务数, idle wfi 休眠次数)
+pub fn stats() -> (usize, usize, u64) {
+    let sched = SCHEDULER.lock();
+    (
+        sched.ready_queue.len(),
+        sched.blocked_tasks.len(),
+        IDLE_WFI_COUNT.load(Ordering::Relaxed),
+    )
+}
+
+/// 将当前任务移入 blocked_tasks 并切到下一个就绪任务（或 idle）
+/// 调用前必须已关闭本地 IRQ（由 WaitQueue::wait_until 保证）
+pub fn block_current() {
+    let (reap_list, prev_ctx, next_ctx, prev_l0, next_l0) = {
+        let mut sched = SCHEDULER.lock();
+        let reap: Vec<Box<Task>> = sched.dead_tasks.drain(..).collect();
+
+        let prev = sched.current.take().expect("no current task to block");
+        assert_ne!(prev.id, 0, "idle task must never block");
+
+        let prev_id = prev.id;
+        let prev_l0 = prev.l0_pa();
+        sched.blocked_tasks.insert(prev_id, prev);
+        // Box<Task> 在堆上的地址固定，即使 BTreeMap 后续调整节点也不会失效
+        let prev_ctx = &mut sched.blocked_tasks.get_mut(&prev_id).unwrap().ctx as *mut TaskContext;
+
+        let next = sched.take_next();
+        let next_l0 = next.l0_pa();
+        sched.current = Some(next);
+        let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
+
+        (reap, prev_ctx, next_ctx, prev_l0, next_l0)
+    };
+
+    drop(reap_list);
+
+    if next_l0 != prev_l0 {
+        mmu::switch_ttbr0(next_l0);
+    }
+    unsafe {
+        switch_context(prev_ctx, next_ctx);
+    }
+}
+
+/// 将指定阻塞任务移回就绪队列
+pub fn wake_task(tid: u64) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(task) = sched.blocked_tasks.remove(&tid) {
+        sched.ready_queue.push_back(task);
+    }
+}
+
 pub fn schedule() {
     let saved_daif = cpu::disable_irq_save();
 
@@ -228,8 +307,13 @@ pub fn schedule() {
             let prev_l0 = prev.l0_pa();
             let next_l0 = next.l0_pa();
 
-            sched.ready_queue.push_back(prev);
-            let prev_ctx = &mut sched.ready_queue.back_mut().unwrap().ctx as *mut TaskContext;
+            let prev_ctx = if prev.id == 0 {
+                sched.idle_task = Some(prev);
+                &mut sched.idle_task.as_mut().unwrap().ctx as *mut TaskContext
+            } else {
+                sched.ready_queue.push_back(prev);
+                &mut sched.ready_queue.back_mut().unwrap().ctx as *mut TaskContext
+            };
 
             sched.current = Some(next);
             let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
@@ -238,7 +322,6 @@ pub fn schedule() {
         }
     };
 
-    // 在锁外安全释放已退出任务的栈、句柄表（触发 IPC PeerClosed）和 AddressSpace（回收物理页帧）
     drop(reap_list);
 
     if let Some((prev_ctx, next_ctx, prev_l0, next_l0)) = switch_info {
@@ -257,6 +340,30 @@ pub fn yield_now() {
     schedule();
 }
 
+pub fn wait_pid(pid: u64) -> Result<i64, lajios_abi::SysError> {
+    PROC_EXIT_WAITERS.wait_until(|| {
+        if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
+            return Some(Ok(code));
+        }
+
+        let alive = {
+            let sched = SCHEDULER.lock();
+            let in_cur = sched.current.as_ref().is_some_and(|t| t.id == pid);
+            let in_ready = sched.ready_queue.iter().any(|t| t.id == pid);
+            let in_blocked = sched.blocked_tasks.contains_key(&pid);
+            in_cur || in_ready || in_blocked
+        };
+
+        if !alive {
+            if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
+                return Some(Ok(code));
+            }
+            return Some(Err(lajios_abi::SysError::NotFound));
+        }
+        None
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
     cpu::enable_irq();
@@ -268,17 +375,23 @@ extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
 pub fn exit_current(code: i64) -> ! {
     cpu::disable_irq_save();
 
+    let exiting_user_pid = {
+        let sched = SCHEDULER.lock();
+        sched
+            .current
+            .as_ref()
+            .and_then(|t| t.user.as_ref().map(|_| t.id))
+    };
+
+    if let Some(pid) = exiting_user_pid {
+        EXITED_PROCS.lock().insert(pid, code);
+        PROC_EXIT_WAITERS.wake_all();
+    }
+
     let (old_ctx, next_ctx, next_l0) = {
         let mut sched = SCHEDULER.lock();
         let old = sched.current.take().expect("no current task to exit");
-        if old.user.is_some() {
-            EXITED_PROCS.lock().insert(old.id, code);
-        }
-
-        let next = sched
-            .ready_queue
-            .pop_front()
-            .expect("no runnable task left");
+        let next = sched.take_next();
         let next_l0 = next.l0_pa();
 
         sched.dead_tasks.push(old);
@@ -295,27 +408,4 @@ pub fn exit_current(code: i64) -> ! {
         switch_context(old_ctx, next_ctx);
     }
     unreachable!("exited task should never be resumed");
-}
-
-pub fn wait_pid(pid: u64) -> Result<i64, lajios_abi::SysError> {
-    loop {
-        if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
-            return Ok(code);
-        }
-        // 若既不在已退出表，也不在就绪/运行中，说明 pid 不存在
-        let alive = {
-            let sched = SCHEDULER.lock();
-            let in_cur = sched.current.as_ref().is_some_and(|t| t.id == pid);
-            let in_q = sched.ready_queue.iter().any(|t| t.id == pid);
-            in_cur || in_q
-        };
-        if !alive {
-            // 再查一次防止竞态刚好退出
-            if let Some(code) = EXITED_PROCS.lock().remove(&pid) {
-                return Ok(code);
-            }
-            return Err(lajios_abi::SysError::NotFound);
-        }
-        yield_now();
-    }
 }

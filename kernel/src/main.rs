@@ -16,6 +16,7 @@ mod task;
 mod trap;
 mod user;
 mod vfs;
+mod wait_queue;
 
 use core::panic::PanicInfo;
 
@@ -53,6 +54,8 @@ pub extern "C" fn rust_main() -> ! {
 fn panic(info: &PanicInfo) -> ! {
     kprintln!("KERNEL PANIC: {}", info);
     loop {
+        task::record_idle_wfi();
         cpu::wait_for_interrupt();
+        task::schedule();
     }
 }

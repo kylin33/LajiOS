@@ -7,6 +7,13 @@ use hal_aarch64::sync::SpinLock;
 use lajios_abi::SysError;
 
 use crate::{kprint, kprintln};
+use crate::wait_queue::WaitQueue;
+
+static CONSOLE_RX_WAITERS: WaitQueue = WaitQueue::new();
+
+pub fn notify_console_rx() {
+    CONSOLE_RX_WAITERS.wake_all();
+}
 
 /// 虚拟文件系统节点统一接口（后续 ext2 / FAT32 / 设备文件均实现此 Trait）
 pub trait VfsNode: Send + Sync {
@@ -23,22 +30,20 @@ impl VfsNode for ConsoleNode {
         if buf.is_empty() {
             return Ok(0);
         }
-        loop {
-            if let Some(first) = lajios_drivers::pl011::try_read_byte() {
-                buf[0] = first;
-                let mut n = 1;
-                while n < buf.len() {
-                    if let Some(b) = lajios_drivers::pl011::try_read_byte() {
-                        buf[n] = b;
-                        n += 1;
-                    } else {
-                        break;
-                    }
+        Ok(CONSOLE_RX_WAITERS.wait_until(|| {
+            let first = lajios_drivers::pl011::try_read_byte()?;
+            buf[0] = first;
+            let mut n = 1;
+            while n < buf.len() {
+                if let Some(b) = lajios_drivers::pl011::try_read_byte() {
+                    buf[n] = b;
+                    n += 1;
+                } else {
+                    break;
                 }
-                return Ok(n);
             }
-            crate::task::yield_now();
-        }
+            Some(n)
+        }))
     }
 
     fn write_at(&self, _offset: usize, data: &[u8]) -> Result<usize, SysError> {
@@ -144,9 +149,10 @@ pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
     if path == "/sys/mem" {
         let (free_heap, blocks) = crate::mm::heap::stats();
         let (in_use, recycled, remaining) = crate::mm::frame::stats();
+        let (ready, blocked, idle_wfi) = crate::task::stats();
         let text = alloc::format!(
-            "Heap: free={} bytes, blocks={}\nFrames: in_use={}, recycled={}, remaining={}\n",
-            free_heap, blocks, in_use, recycled, remaining
+            "Heap: free={} bytes, blocks={}\nFrames: in_use={}, recycled={}, remaining={}\nSched: ready={}, blocked={}, idle_wfi={}\n",
+            free_heap, blocks, in_use, recycled, remaining, ready, blocked, idle_wfi
         );
         return Ok(Arc::new(DynamicTextNode {
             content: text.into_bytes(),
