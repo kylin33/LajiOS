@@ -1,14 +1,18 @@
 use alloc::vec::Vec;
 
-use hal_aarch64::mmu::{self, PageTable, PhysAddr, VirtAddr};
+use hal_aarch64::mmu::{self, FLAGS_USER_DATA, PAGE_SIZE, PageTable, PhysAddr, VirtAddr};
+use lajios_abi::SysError;
 
 use crate::mm::{self, frame};
+
+const USER_MMAP_BASE: usize = 0x9000_0000;
 
 /// 每个用户进程独享的虚拟地址空间，离开作用域时自动回收所有私有页表与用户页帧
 pub struct AddressSpace {
     l0_pa: PhysAddr,
     owned_frames: Vec<PhysAddr>,
     user_ranges: Vec<(usize, usize)>,
+    next_mmap_va: usize,
 }
 
 impl AddressSpace {
@@ -23,6 +27,7 @@ impl AddressSpace {
             l0_pa,
             owned_frames: alloc::vec![l0_pa, l1_pa],
             user_ranges: Vec::new(),
+            next_mmap_va: USER_MMAP_BASE,
         }
     }
 
@@ -68,6 +73,35 @@ impl AddressSpace {
 
     pub fn l0_pa(&self) -> PhysAddr {
         self.l0_pa
+    }
+
+    pub fn map_anonymous(&mut self, pages: usize) -> Result<usize, SysError> {
+        let size = pages.checked_mul(PAGE_SIZE).ok_or(SysError::OutOfMemory)?;
+        let base_va = self.next_mmap_va;
+        let end_va = base_va.checked_add(size).ok_or(SysError::OutOfMemory)?;
+
+        let mut new_frames = Vec::with_capacity(pages);
+        for _ in 0..pages {
+            match frame::alloc_frame() {
+                Some(pa) => new_frames.push(pa),
+                None => {
+                    for pa in new_frames {
+                        frame::dealloc_frame(pa);
+                    }
+                    return Err(SysError::OutOfMemory);
+                }
+            }
+        }
+
+        for (i, pa) in new_frames.into_iter().enumerate() {
+            self.owned_frames.push(pa);
+            self.map_page(VirtAddr::new(base_va + i * PAGE_SIZE), pa, FLAGS_USER_DATA);
+        }
+
+        self.user_ranges.push((base_va, end_va));
+        self.next_mmap_va = end_va;
+        mmu::flush_tlb();
+        Ok(base_va)
     }
 }
 

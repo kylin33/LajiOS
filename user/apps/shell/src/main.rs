@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
 use liblaji::{
     CONSOLE_HANDLE, File, Rights, entry, get_ticks, read_console, spawn, uprint, uprintln, wait,
     write_handle,
@@ -81,8 +84,7 @@ fn main() -> i32 {
     uprintln!("Type 'help' for commands.");
     uprint!("lajios(el0)> ");
 
-    let mut line = [0u8; 128];
-    let mut line_len = 0usize;
+    let mut line = String::new();
     let mut rx = [0u8; 32];
 
     loop {
@@ -94,25 +96,15 @@ fn main() -> i32 {
             match b {
                 b'\r' | b'\n' => {
                     uprintln!();
-                    let cmd = core::str::from_utf8(&line[..line_len]).unwrap_or("").trim();
+                    let cmd = line.trim();
                     let should_exit = handle_command(cmd);
-                    line_len = 0;
-                    if should_exit {
-                        return 0;
-                    }
+                    line.clear();
                     uprint!("lajios(el0)> ");
                 }
                 0x7F | 0x08 => {
-                    if line_len > 0 {
-                        line_len -= 1;
-                        uprint!("\x08 \x08");
-                    }
+                    if line.pop().is_some() {uprint!("\x08 \x08");}
                 }
-                b if (b.is_ascii_graphic() || b == b' ') && line_len < line.len() => {
-                    line[line_len] = b;
-                    line_len += 1;
-                    uprint!("{}", b as char);
-                }
+                b if b.is_ascii_graphic() || b == b' ' => { line.push(b as char); uprint!("{}", b as char); }
                 _ => {}
             }
         }

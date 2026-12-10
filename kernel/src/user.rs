@@ -116,13 +116,7 @@ pub fn spawn_ipc_demo() {
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
-    let Some(end) = ptr.checked_add(len) else {
-        return false;
-    };
-    let Some(ranges) = task::current_user_ranges() else {
-        return false;
-    };
-    ranges.iter().any(|&(start, stop)| ptr >= start && end <= stop)
+    task::is_valid_user_range(ptr, len)
 }
 
 pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
@@ -236,6 +230,19 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                             }
                             0
                         })
+                    }
+                }
+                Ok(SyscallId::Mmap) => {
+                    let len = frame.regs[0] as usize;
+                    if len == 0 {
+                        Err(SysError::InvalidArg)
+                    } else {
+                        let pages = len.div_ceil(PAGE_SIZE);
+                        if pages > 1024 {
+                            Err(SysError::OutOfMemory)
+                        } else {
+                            task::mmap_current(pages)
+                        }
                     }
                 }
                 Err(err) => Err(err),

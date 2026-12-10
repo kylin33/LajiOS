@@ -77,7 +77,6 @@ unsafe extern "C" {
 pub struct UserProcessState {
     pub space: AddressSpace,
     pub handles: Arc<SpinLock<HandleTable>>,
-    pub user_ranges: Arc<Vec<(usize, usize)>>,
 }
 
 struct Task {
@@ -188,11 +187,9 @@ pub fn spawn_user(
     handles: HandleTable,
     entry_va: usize,
 ) -> u64 {
-    let user_ranges = Arc::new(space.user_ranges().to_vec());
     let state = UserProcessState {
         space,
         handles: Arc::new(SpinLock::new(handles)),
-        user_ranges,
     };
     let id = spawn_internal(name, crate::user::user_task_entry, entry_va, Some(state));
     kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
@@ -217,13 +214,29 @@ pub fn current_handles() -> Option<Arc<SpinLock<HandleTable>>> {
         .map(|u| Arc::clone(&u.handles))
 }
 
-pub fn current_user_ranges() -> Option<Arc<Vec<(usize, usize)>>> {
-    SCHEDULER
-        .lock()
+pub fn is_valid_user_range(ptr: usize, len: usize) -> bool {
+    let Some(end) = ptr.checked_add(len) else {
+        return false;
+    };
+    let sched = SCHEDULER.lock();
+    let Some(user) = sched.current.as_ref().and_then(|t| t.user.as_ref()) else {
+        return false;
+    };
+    user.space
+        .user_ranges()
+        .iter()
+        .any(|&(start, stop)| ptr >= start && end <= stop)
+}
+
+/// 为当前运行中的用户进程执行匿名内存映射
+pub fn mmap_current(pages: usize) -> Result<usize, lajios_abi::SysError> {
+    let mut sched = SCHEDULER.lock();
+    let user = sched
         .current
-        .as_ref()
-        .and_then(|t| t.user.as_ref())
-        .map(|u| Arc::clone(&u.user_ranges))
+        .as_mut()
+        .and_then(|t| t.user.as_mut())
+        .ok_or(lajios_abi::SysError::PermissionDenied)?;
+    user.space.map_anonymous(pages)
 }
 
 pub fn current_name() -> String {

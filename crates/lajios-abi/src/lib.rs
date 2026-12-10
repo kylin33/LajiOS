@@ -18,6 +18,7 @@ pub enum SyscallId {
     Close = 6,
     Spawn = 7,
     Wait = 8,
+    Mmap = 9,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -33,6 +34,7 @@ impl TryFrom<u64> for SyscallId {
             6 => Ok(Self::Close),
             7 => Ok(Self::Spawn),
             8 => Ok(Self::Wait),
+            9 => Ok(Self::Mmap),
             _ => Err(SysError::InvalidSyscall),
         }
     }
@@ -83,6 +85,7 @@ pub enum SysError {
     InvalidHandle = -7,
     NotSupported = -8,
     PeerClosed = -9,
+    InvalidArg = -10,
 }
 
 impl SysError {
@@ -101,6 +104,7 @@ impl SysError {
             -7 => Some(Self::InvalidHandle),
             -8 => Some(Self::NotSupported),
             -9 => Some(Self::PeerClosed),
+            -10 => Some(Self::InvalidArg),
             _ => None,
         }
     }

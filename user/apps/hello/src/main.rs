@@ -1,6 +1,12 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::vec::Vec;
+
 use liblaji::{File, Rights, SysError, entry, get_ticks, uprintln};
 
 entry!(main);
@@ -34,6 +40,25 @@ fn main() -> i32 {
     let denied = ro_file.write(b"should fail");
     uprintln!("[EL0] Write to READ-ONLY handle -> {:?}", denied);
     assert_eq!(denied, Err(SysError::PermissionDenied));
+
+    // 4. 验证用户态动态堆 (SYS_MMAP + alloc) 以及堆指针传入系统调用
+    let mut nums = Vec::new();
+    for i in 1..=100u64 {
+        nums.push(i);
+    }
+    let sum: u64 = nums.iter().sum();
+
+    let mut kv = BTreeMap::new();
+    kv.insert("os", "LajiOS");
+    kv.insert("heap", "mmap-backed");
+
+    let msg = format!(
+        "[EL0 Alloc] Vec ptr={:p}, sum(1..=100)={}, map={:?}",
+        nums.as_ptr(),
+        sum,
+        kv
+    );
+    uprintln!("{}", msg);
 
     uprintln!("[EL0] Ticks = {}, all VFS & Capability checks passed!", get_ticks());
     0

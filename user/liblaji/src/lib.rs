@@ -1,5 +1,9 @@
 #![no_std]
 
+extern crate alloc;
+
+mod allocator;
+
 use core::arch::asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -224,4 +228,18 @@ pub fn wait(pid: u64) -> Result<i64, SysError> {
         );
     }
     decode_result(raw).map(|_| status)
+}
+
+/// 向内核申请匿名读写内存映射（按 4 KiB 向上对齐）
+pub fn mmap(len: usize) -> Result<*mut u8, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Mmap as u64,
+            inlateout("x0") len as u64 => raw,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|va| va as *mut u8)
 }
