@@ -2,9 +2,12 @@
 
 use core::ops::BitOr;
 
-/// 每个用户进程启动时默认预分配的控制台输出句柄
-pub const CONSOLE_HANDLE: u32 = 1;
+pub const STDIN_HANDLE: u32 = 0;
+pub const STDOUT_HANDLE: u32 = 1;
+pub const CONSOLE_HANDLE: u32 = STDOUT_HANDLE;
 pub const IPC_HANDLE: u32 = 2;
+/// 传给 Spawn 的 stdin/stdout 参数，表示继承父进程当前对应句柄
+pub const INHERIT_HANDLE: u32 = u32::MAX;
 
 /// LajiOS Native 系统调用号
 #[repr(u64)]
@@ -19,6 +22,7 @@ pub enum SyscallId {
     Spawn = 7,
     Wait = 8,
     Mmap = 9,
+    CreateChannel = 10,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -35,6 +39,7 @@ impl TryFrom<u64> for SyscallId {
             7 => Ok(Self::Spawn),
             8 => Ok(Self::Wait),
             9 => Ok(Self::Mmap),
+            10 => Ok(Self::CreateChannel),
             _ => Err(SysError::InvalidSyscall),
         }
     }

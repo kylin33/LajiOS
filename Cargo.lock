@@ -55,6 +55,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lajios-utils"
+version = "0.1.0"
+dependencies = [
+ "liblaji",
+]
+
+[[package]]
 name = "liblaji"
 version = "0.1.0"
 dependencies = [

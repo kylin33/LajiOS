@@ -1,0 +1,15 @@
+[package]
+name = "lajios-utils"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "echo"
+path = "src/bin/echo.rs"
+
+[[bin]]
+name = "upper"
+path = "src/bin/upper.rs"
+
+[dependencies]
+liblaji = { path = "../../liblaji" }

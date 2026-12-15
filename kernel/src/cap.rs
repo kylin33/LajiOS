@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 
 use hal_aarch64::sync::SpinLock;
-use lajios_abi::{CONSOLE_HANDLE, Rights, SysError};
+use lajios_abi::{Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError};
 
 use crate::vfs::{self, VfsNode};
 use crate::ipc::ChannelEndpoint;
@@ -56,17 +56,29 @@ pub struct HandleTable {
 
 impl HandleTable {
     pub fn new_with_console() -> Self {
+        let console = KernelObject::File(Arc::new(OpenFile::new(vfs::console_node())));
+        Self::new_with_io(console.clone(), console)
+    }
+
+    pub fn new_with_io(stdin: KernelObject, stdout: KernelObject) -> Self {
         let mut entries = BTreeMap::new();
         entries.insert(
-            CONSOLE_HANDLE,
+            STDIN_HANDLE,
             HandleEntry {
-                object: KernelObject::File(Arc::new(OpenFile::new(vfs::console_node()))),
-                rights: Rights::READ | Rights::WRITE,
+                object: stdin,
+                rights: Rights::READ | Rights::DUPLICATE,
+            },
+        );
+        entries.insert(
+            STDOUT_HANDLE,
+            HandleEntry {
+                object: stdout,
+                rights: Rights::WRITE | Rights::DUPLICATE,
             },
         );
         Self {
             entries,
-            next_id: CONSOLE_HANDLE + 1,
+            next_id: STDOUT_HANDLE + 1,
         }
     }
 

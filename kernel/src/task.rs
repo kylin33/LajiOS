@@ -74,9 +74,18 @@ unsafe extern "C" {
     fn task_entry_trampoline();
 }
 
+#[derive(Copy, Clone)]
+pub struct UserLaunchInfo {
+    pub entry_va: usize,
+    pub stack_top: usize,
+    pub args_ptr: usize,
+    pub args_len: usize,
+}
+
 pub struct UserProcessState {
     pub space: AddressSpace,
     pub handles: Arc<SpinLock<HandleTable>>,
+    pub launch: UserLaunchInfo,
 }
 
 struct Task {
@@ -185,15 +194,26 @@ pub fn spawn_user(
     name: &str,
     space: AddressSpace,
     handles: HandleTable,
-    entry_va: usize,
+    launch: UserLaunchInfo,
 ) -> u64 {
+    let entry_va = launch.entry_va;
     let state = UserProcessState {
         space,
         handles: Arc::new(SpinLock::new(handles)),
+        launch,
     };
     let id = spawn_internal(name, crate::user::user_task_entry, entry_va, Some(state));
     kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
     id
+}
+
+pub fn current_launch_info() -> Option<UserLaunchInfo> {
+    SCHEDULER
+        .lock()
+        .current
+        .as_ref()
+        .and_then(|t| t.user.as_ref())
+        .map(|u| u.launch)
 }
 
 pub fn current_id() -> u64 {

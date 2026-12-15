@@ -4,14 +4,17 @@ use core::arch::{asm, global_asm};
 use hal_aarch64::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA, PAGE_SIZE, VirtAddr};
 use hal_aarch64::timer;
 use hal_aarch64::trap::TrapFrame;
-use lajios_abi::{IPC_HANDLE, Rights, SysError, SyscallId, encode_result};
+use lajios_abi::{
+    INHERIT_HANDLE, IPC_HANDLE, Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError, SyscallId,
+    encode_result,
+};
 
 use crate::cap::{HandleTable, KernelObject, OpenFile};
 use crate::elf;
 use crate::ipc::{self, ChannelEndpoint};
 use crate::kprintln;
 use crate::mm::address_space::AddressSpace;
-use crate::task;
+use crate::task::{self, UserLaunchInfo};
 use crate::vfs;
 
 const USER_STACK_BASE: usize = 0x8010_0000;
@@ -24,12 +27,12 @@ global_asm!(
     .section .text
     .global enter_user_mode
 enter_user_mode:
-    // 写系统寄存器前先关本地 IRQ，防止中途中断破坏 elr_el1/spsr_el1
-    // eret 会根据 spsr_el1=0 原子地切回 EL0 并重新开启 IRQ
     msr daifset, #2
     msr sp_el0, x1
     msr elr_el1, x0
     msr spsr_el1, xzr
+    mov x0, x2
+    mov x1, x3
     eret
 
     .balign 4
@@ -47,50 +50,97 @@ __user_fault_end:
 );
 
 unsafe extern "C" {
-    fn enter_user_mode(entry: usize, user_sp: usize) -> !;
+    fn enter_user_mode(entry: usize, user_sp: usize, arg0: usize, arg1: usize) -> !;
     static __user_fault_start: u8;
     static __user_fault_end: u8;
 }
 
-/// 由 task::spawn_user 启动后的内核态跳板：直接降权进入 EL0
-pub fn user_task_entry(entry_va: usize) {
+pub fn user_task_entry(_entry_va: usize) {
+    let info = task::current_launch_info().expect("missing user launch info");
     unsafe {
-        enter_user_mode(entry_va, USER_STACK_TOP);
+        enter_user_mode(info.entry_va, info.stack_top, info.args_ptr, info.args_len);
     }
 }
 
-fn map_user_stack(space: &mut AddressSpace) {
+fn map_user_stack_with_args(space: &mut AddressSpace, args: &[u8]) -> Result<(usize, usize, usize), SysError> {
+    const MAX_ARGS_LEN: usize = 2048;
+    if args.len() > MAX_ARGS_LEN {
+        return Err(SysError::InvalidArg);
+    }
+
+    let mut top_page_pa = None;
     for i in 0..USER_STACK_PAGES {
         let pa = space.alloc_frame();
         space.map_page(VirtAddr::new(USER_STACK_BASE + i * PAGE_SIZE), pa, FLAGS_USER_DATA);
+        if i + 1 == USER_STACK_PAGES {
+            top_page_pa = Some(pa);
+        }
     }
     space.add_user_range(USER_STACK_BASE, USER_STACK_TOP);
+
+    if args.is_empty() {
+        return Ok((USER_STACK_TOP, 0, 0));
+    }
+
+    let top_pa = top_page_pa.unwrap().as_usize();
+    let sp = (USER_STACK_TOP - args.len()) & !0xF;
+    let page_va_start = USER_STACK_TOP - PAGE_SIZE;
+    let off = sp - page_va_start;
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(args.as_ptr(), (top_pa + off) as *mut u8, args.len());
+    }
+    Ok((sp, sp, args.len()))
 }
 
-fn spawn_from_disk(name: &str, channel: Option<Arc<ChannelEndpoint>>) -> Result<u64, SysError> {
+#[allow(dead_code)]
+fn spawn_from_disk(
+    name: &str,
+    args: &[u8],
+    stdin: Option<KernelObject>,
+    stdout: Option<KernelObject>,
+    channel: Option<Arc<ChannelEndpoint>>,
+) -> Result<u64, SysError> {
     let elf_bytes = crate::fs::read_all(name).map_err(|_| SysError::NotFound)?;
 
     let mut space = AddressSpace::new_user();
-    let entry = elf::load(&mut space, &elf_bytes).map_err(|_| SysError::NotSupported)?;
+    let entry_va = elf::load(&mut space, &elf_bytes).map_err(|_| SysError::NotSupported)?;
     drop(elf_bytes);
-    map_user_stack(&mut space);
 
-    let mut handles = HandleTable::new_with_console();
+    let (stack_top, args_ptr, args_len) = map_user_stack_with_args(&mut space, args)?;
+
+    let console = || KernelObject::File(Arc::new(OpenFile::new(vfs::console_node())));
+    let mut handles = HandleTable::new_with_io(
+        stdin.unwrap_or_else(console),
+        stdout.unwrap_or_else(console),
+    );
     if let Some(ep) = channel {
-        handles.insert_fixed(IPC_HANDLE, KernelObject::Channel(ep), Rights::READ | Rights::WRITE);
+        handles.insert_fixed(
+            IPC_HANDLE,
+            KernelObject::Channel(ep),
+            Rights::READ | Rights::WRITE | Rights::DUPLICATE,
+        );
     }
 
-    Ok(task::spawn_user(name, space, handles, entry))
+    let launch = UserLaunchInfo {
+        entry_va,
+        stack_top,
+        args_ptr,
+        args_len,
+    };
+    Ok(task::spawn_user(name, space, handles, launch))
 }
 
 pub fn exec(name: &str) -> Result<u64, SysError> {
-    spawn_from_disk(name, None)
+    spawn_from_disk(name, &[], None, None, None)
 }
 
+#[allow(dead_code)]
 pub fn spawn_hello_demo() {
-    let _ = spawn_from_disk("hello", None);
+    let _ = spawn_from_disk("hello", &[], None, None, None);
 }
 
+#[allow(dead_code)]
 pub fn spawn_fault_demo() {
     let start = &raw const __user_fault_start as usize;
     let end = &raw const __user_fault_end as usize;
@@ -104,15 +154,24 @@ pub fn spawn_fault_demo() {
     }
     space.map_page(VirtAddr::new(FAULT_CODE_VA), pa, FLAGS_USER_CODE);
     space.add_user_range(FAULT_CODE_VA, FAULT_CODE_VA + PAGE_SIZE);
-    map_user_stack(&mut space);
 
-    task::spawn_user("fault-demo", space, HandleTable::new_with_console(), FAULT_CODE_VA);
+    let (stack_top, args_ptr, args_len) = map_user_stack_with_args(&mut space, &[])
+        .expect("empty args cannot fail");
+
+    let launch = UserLaunchInfo {
+        entry_va: FAULT_CODE_VA,
+        stack_top,
+        args_ptr,
+        args_len,
+    };
+    task::spawn_user("fault-demo", space, HandleTable::new_with_console(), launch);
 }
 
+#[allow(dead_code)]
 pub fn spawn_ipc_demo() {
     let (ep_server, ep_client) = ipc::create_pair();
-    let _ = spawn_from_disk("ipc-server", Some(ep_server));
-    let _ = spawn_from_disk("ipc-client", Some(ep_client));
+    let _ = spawn_from_disk("ipc-server", &[], None, None, Some(ep_server));
+    let _ = spawn_from_disk("ipc-client", &[], None, None, Some(ep_client));
 }
 
 fn is_valid_user_range(ptr: usize, len: usize) -> bool {
@@ -201,15 +260,68 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         .map(|()| 0)
                 }
                 Ok(SyscallId::Spawn) => {
-                    let ptr = frame.regs[0] as usize;
-                    let len = frame.regs[1] as usize;
-                    if !is_valid_user_range(ptr, len) {
+                    let name_ptr = frame.regs[0] as usize;
+                    let name_len = frame.regs[1] as usize;
+                    let args_ptr = frame.regs[2] as usize;
+                    let args_len = frame.regs[3] as usize;
+                    let stdin_h = frame.regs[4] as u32;
+                    let stdout_h = frame.regs[5] as u32;
+
+                    if !is_valid_user_range(name_ptr, name_len)
+                        || (args_len > 0 && !is_valid_user_range(args_ptr, args_len))
+                    {
                         Err(SysError::InvalidPointer)
                     } else {
-                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-                        match core::str::from_utf8(slice) {
-                            Ok(name) => spawn_from_disk(name, None).map(|pid| pid as usize),
-                            Err(_) => Err(SysError::InvalidUtf8),
+                        let name_slice = unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len) };
+                        let args_slice = if args_len == 0 {
+                            &[]
+                        } else {
+                            unsafe { core::slice::from_raw_parts(args_ptr as *const u8, args_len) }
+                        };
+
+                        match (core::str::from_utf8(name_slice), core::str::from_utf8(args_slice)) {
+                            (Ok(name), Ok(_)) => {
+                                let resolve = |h: u32, default_h: u32, req: Rights| -> Result<Option<KernelObject>, SysError> {
+                                    let Some(table) = task::current_handles() else {
+                                        return Ok(None);
+                                    };
+                                    let target = if h == INHERIT_HANDLE { default_h } else { h };
+                                    table.lock().get(target, req | Rights::DUPLICATE).map(Some)
+                                };
+
+                                match (
+                                    resolve(stdin_h, STDIN_HANDLE, Rights::READ),
+                                    resolve(stdout_h, STDOUT_HANDLE, Rights::WRITE),
+                                ) {
+                                    (Ok(stdin_obj), Ok(stdout_obj)) => {
+                                        spawn_from_disk(name, args_slice, stdin_obj, stdout_obj, None)
+                                            .map(|pid| pid as usize)
+                                    }
+                                    (Err(e), _) | (_, Err(e)) => Err(e),
+                                }
+                            }
+                            _ => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
+                Ok(SyscallId::CreateChannel) => {
+                    let out_ptr = frame.regs[0] as usize;
+                    if !is_valid_user_range(out_ptr, core::mem::size_of::<[u32; 2]>()) || (out_ptr & 3) != 0 {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        match task::current_handles() {
+                            Some(table) => {
+                                let (ep_a, ep_b) = ipc::create_pair();
+                                let rights = Rights::READ | Rights::WRITE | Rights::DUPLICATE;
+                                let mut guard = table.lock();
+                                let h_a = guard.insert(KernelObject::Channel(ep_a), rights);
+                                let h_b = guard.insert(KernelObject::Channel(ep_b), rights);
+                                unsafe {
+                                    (out_ptr as *mut [u32; 2]).write([h_a, h_b]);
+                                }
+                                Ok(0)
+                            }
+                            None => Err(SysError::InvalidHandle),
                         }
                     }
                 }

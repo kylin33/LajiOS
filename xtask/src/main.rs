@@ -7,12 +7,12 @@ use std::process::{self, Command};
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 
-/// 需要编译的用户态 Cargo 包
 const USER_PACKAGES: &[&str] = &[
     "lajios-init",
     "lajios-shell",
     "lajios-hello",
     "lajios-ipc-demo",
+    "lajios-utils",
 ];
 
 const DISK_FILES: &[(&str, &str)] = &[
@@ -21,6 +21,8 @@ const DISK_FILES: &[(&str, &str)] = &[
     ("hello", "lajios-hello"),
     ("ipc-server", "ipc-server"),
     ("ipc-client", "ipc-client"),
+    ("echo", "echo"),
+    ("upper", "upper"),
 ];
 
 fn main() {

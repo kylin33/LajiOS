@@ -5,11 +5,61 @@ extern crate alloc;
 
 use alloc::string::String;
 use liblaji::{
-    CONSOLE_HANDLE, File, Rights, entry, get_ticks, read_console, spawn, uprint, uprintln, wait,
-    write_handle,
+    INHERIT_HANDLE, CONSOLE_HANDLE, File, Rights, entry, get_ticks, read_console, spawn, uprint, uprintln, wait,
+    write_handle, create_channel, spawn_with_io,
 };
 
 entry!(main);
+
+fn split_cmd(input: &str) -> (&str, &str) {
+    let trimmed = input.trim();
+    match trimmed.find(' ') {
+        Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim()),
+        None => (trimmed, ""),
+    }
+}
+
+fn run_pipeline(left: &str, right: &str) {
+    let (l_app, l_args) = split_cmd(left);
+    let (r_app, r_args) = split_cmd(right);
+    if l_app.is_empty() || r_app.is_empty() {
+        uprintln!("[shell] invalid pipeline syntax");
+        return;
+    }
+
+    let (ch_a, ch_b) = match create_channel() {
+        Ok(pair) => pair,
+        Err(e) => {
+            uprintln!("[shell] create_channel failed: {:?}", e);
+            return;
+        }
+    };
+
+    let pid1 = match spawn_with_io(l_app, l_args, INHERIT_HANDLE, ch_a.raw()) {
+        Ok(pid) => pid,
+        Err(e) => {
+            uprintln!("[shell] failed to spawn '{}': {:?}", l_app, e);
+            return;
+        }
+    };
+    let pid2 = match spawn_with_io(r_app, r_args, ch_b.raw(), INHERIT_HANDLE) {
+        Ok(pid) => pid,
+        Err(e) => {
+            uprintln!("[shell] failed to spawn '{}': {:?}", r_app, e);
+            drop(ch_a);
+            drop(ch_b);
+            let _ = wait(pid1);
+            return;
+        }
+    };
+
+    // 关键：父进程必须立即关闭自己持有的两端，上游退出后下游才能收到 PeerClosed (EOF)
+    drop(ch_a);
+    drop(ch_b);
+
+    let _ = wait(pid1);
+    let _ = wait(pid2);
+}
 
 fn print_file(path: &str) {
     match File::open(path, Rights::READ, false) {
@@ -33,6 +83,10 @@ fn print_file(path: &str) {
 }
 
 fn handle_command(cmd: &str) -> bool {
+    if let Some((left, right)) = cmd.split_once('|') {
+        run_pipeline(left, right);
+        return false;
+    }
     match cmd {
         "" => {}
         "help" => {
@@ -63,9 +117,9 @@ fn handle_command(cmd: &str) -> bool {
             }
         }
         s if s.starts_with("run ") => {
-            let app = s["run ".len()..].trim();
+            let (app, app_args) = split_cmd(&s["run ".len()..]);
             if !app.is_empty() {
-                match spawn(app) {
+                match spawn_with_io(app, app_args, INHERIT_HANDLE, INHERIT_HANDLE) {
                     Ok(pid) => match wait(pid) {
                         Ok(code) => uprintln!("[shell] '{}' (pid={}) exited with code {}", app, pid, code),
                         Err(e) => uprintln!("[shell] wait failed: {:?}", e),
@@ -74,7 +128,15 @@ fn handle_command(cmd: &str) -> bool {
                 }
             }
         }
-        _ => uprintln!("Unknown command: '{}' (type 'help')", cmd),
+        other => {
+            let (app, app_args) = split_cmd(other);
+            match spawn_with_io(app, app_args, INHERIT_HANDLE, INHERIT_HANDLE) {
+                Ok(pid) => {
+                    let _ = wait(pid);
+                }
+                Err(_) => uprintln!("Unknown command: '{}' (type 'help')", cmd),
+            }
+        }
     }
     false
 }

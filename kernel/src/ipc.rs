@@ -57,10 +57,18 @@ impl ChannelEndpoint {
                 Side::B => (&mut inner.a_to_b, inner.a_closed),
             };
 
-            if let Some(msg) = queue.pop_front() {
-                let n = msg.len().min(buf.len());
-                buf[..n].copy_from_slice(&msg[..n]);
-                Some(Ok(n))
+            if let Some(mut msg) = queue.pop_front() {
+                if msg.len() <= buf.len() {
+                    let n = msg.len();
+                    buf[..n].copy_from_slice(&msg);
+                    Some(Ok(n))
+                } else {
+                    let n = buf.len();
+                    buf.copy_from_slice(&msg[..n]);
+                    msg.drain(..n);
+                    queue.push_front(msg);
+                    Some(Ok(n))
+                }
             } else if peer_closed {
                 Some(Err(SysError::PeerClosed))
             } else {
