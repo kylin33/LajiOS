@@ -6,6 +6,7 @@
 
 | 文档 | 内容 | 适合什么时候读 |
 | :--- | :--- | :--- |
+| [roadmap.md](roadmap.md) | M6–M9 开发优先级、任务清单与验收条件 | 选择下一项开发任务或核对进度 |
 | [architecture.md](architecture.md) | 启动流程、内存布局、异常与调度、能力句柄、VFS/IPC 的内部实现及当前边界 | 想修改内核、定位运行时问题 |
 | [native-abi.md](native-abi.md) | 寄存器约定、系统调用语义、错误码、句柄权限与用户指针校验规则 | 编写用户态程序或新增系统调用 |
 | [lajifs.md](lajifs.md) | `LajiFS` 磁盘镜像的字节级格式与 `disk.img` 生成规则 | 调整磁盘打包、增加磁盘文件 |

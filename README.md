@@ -149,7 +149,12 @@ cargo xtask clean           # 清理构建产物与 disk.img
 - [x] **M3**：能力句柄表、VFS (`tmpfs` / `/dev/console`)、双向 `IPC Channel` 与多 EL0 进程并发
 - [x] **M4**：DTB 设备树解析、`VirtIO-blk` 块设备驱动、`LajiFS` 与磁盘动态加载 ELF
 - [x] **M5**：`cargo xtask` 构建系统、进程生命周期 (`Spawn`/`Wait`)、PID 1 `init` 与独立 EL0 Shell
-- [ ] **M6（规划中）**：PSCI 多核启动（SMP）与核间中断（SGI）、`VirtIO-net` + `smoltcp` 网络栈、可写磁盘文件系统与命令行参数 (`argv`) 传递
+- [ ] **M6**：可写 LajiFS、用户态文件工具与 Shell 重定向
+- [ ] **M7**：虚拟内存区域、按需分页、写时复制与共享映射
+- [ ] **M8**：SMP 多核启动、核间中断与多核调度
+- [ ] **M9**：`VirtIO-net`、`smoltcp` 与用户态网络程序
+
+具体任务、进度和验收条件见[开发路线图](docs/roadmap.md)。
 
 ---
 
