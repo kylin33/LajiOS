@@ -23,6 +23,7 @@ pub enum SyscallId {
     Wait = 8,
     Mmap = 9,
     CreateChannel = 10,
+    Remove = 11,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -40,6 +41,7 @@ impl TryFrom<u64> for SyscallId {
             8 => Ok(Self::Wait),
             9 => Ok(Self::Mmap),
             10 => Ok(Self::CreateChannel),
+            11 => Ok(Self::Remove),
             _ => Err(SysError::InvalidSyscall),
         }
     }
@@ -91,6 +93,7 @@ pub enum SysError {
     NotSupported = -8,
     PeerClosed = -9,
     InvalidArg = -10,
+    NoSpace = -11,
 }
 
 impl SysError {
@@ -110,6 +113,7 @@ impl SysError {
             -8 => Some(Self::NotSupported),
             -9 => Some(Self::PeerClosed),
             -10 => Some(Self::InvalidArg),
+            -11 => Some(Self::NoSpace),
             _ => None,
         }
     }

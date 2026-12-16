@@ -162,10 +162,7 @@ pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
         return Ok(console_node());
     }
     if let Some(disk_name) = path.strip_prefix("/disk/") {
-        if create {
-            return Err(SysError::PermissionDenied);
-        }
-        return crate::fs::open(disk_name);
+        return crate::fs::open(disk_name, create);
     }
     if !path.starts_with('/') {
         return Err(SysError::NotFound);
@@ -180,6 +177,17 @@ pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
         let file = Arc::new(TmpFile::new(&[]));
         fs.insert(path.to_string(), Arc::clone(&file));
         Ok(file as Arc<dyn VfsNode>)
+    } else {
+        Err(SysError::NotFound)
+    }
+}
+
+pub fn remove(path: &str) -> Result<(), SysError> {
+    if let Some(disk_name) = path.strip_prefix("/disk/") {
+        return crate::fs::remove(disk_name);
+    }
+    if TMPFS.lock().remove(path).is_some() {
+        Ok(())
     } else {
         Err(SysError::NotFound)
     }

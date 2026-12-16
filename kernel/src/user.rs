@@ -357,6 +357,19 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         }
                     }
                 }
+                Ok(SyscallId::Remove) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    if !is_valid_user_range(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(path) => vfs::remove(path).map(|()| 0),
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
                 Err(err) => Err(err),
             };
             frame.regs[0] = encode_result(res);

@@ -40,6 +40,7 @@ fn main() {
         "build" => build_all(&root, release),
         "disk" => build_disk(&root, release),
         "clean" => clean(&root),
+        "boot" => boot_only(&root, release),
         _ => {
             print_help();
             Ok(())
@@ -154,4 +155,24 @@ fn clean(root: &Path) -> Result<(), String> {
     let mut cmd = Command::new(cargo_bin());
     cmd.current_dir(root).arg("clean");
     run_cmd(&mut cmd)
+}
+
+fn boot_only(root: &Path, release: bool) -> Result<(), String> {
+    let kernel_elf = target_dir(root, release).join("lajios-kernel");
+    let disk_img = root.join("disk.img");
+    if !disk_img.exists() {
+        return Err("disk.img not found, run `cargo xtask run` first".to_string());
+    }
+    println!("[xtask] Booting QEMU with existing disk.img...");
+    let mut qemu = Command::new("qemu-system-aarch64");
+    qemu.current_dir(root).args([
+        "-machine", "virt,gic-version=3",
+        "-cpu", "cortex-a72",
+        "-nographic",
+        "-global", "virtio-mmio.force-legacy=false",
+        "-drive", &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),
+        "-device", "virtio-blk-device,drive=hd0",
+        "-kernel", kernel_elf.to_str().ok_or("Invalid kernel path")?,
+    ]);
+    run_cmd(&mut qemu)
 }

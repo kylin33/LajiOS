@@ -302,3 +302,18 @@ pub fn mmap(len: usize) -> Result<*mut u8, SysError> {
     }
     decode_result(raw).map(|va| va as *mut u8)
 }
+
+/// 删除指定路径的文件（支持 tmpfs 与 /disk/）
+pub fn remove(path: &str) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Remove as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
+}
