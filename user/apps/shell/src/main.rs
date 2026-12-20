@@ -90,17 +90,11 @@ fn handle_command(cmd: &str) -> bool {
     match cmd {
         "" => {}
         "help" => {
-            uprintln!("LajiOS EL0 Shell Commands:");
-            uprintln!("  help        - Show this help");
-            uprintln!("  ls          - List VFS & disk files (/sys/files)");
-            uprintln!("  cat <path>  - Print file contents (e.g. cat /etc/motd)");
-            uprintln!("  mem         - Show kernel heap & frame stats (/sys/mem)");
-            uprintln!("  ticks       - Show timer ticks");
-            uprintln!("  run <app>   - Spawn & wait for /disk/<app> (e.g. run hello)");
-            uprintln!("  crash       - Trigger EL0 illegal memory access (tests init respawn)");
-            uprintln!("  exit        - Exit shell cleanly (tests init respawn)");
+            uprintln!("LajiOS EL0 Shell:");
+            uprintln!("  Builtins : help, mem, ticks, run <app>, crash, exit");
+            uprintln!("  Disk Apps: ls, cat, cp, rm, tee, echo, upper, hello");
+            uprintln!("  Pipelines: <cmd1> | <cmd2> (e.g. echo hi | tee /disk/a.txt)");
         }
-        "ls" => print_file("/sys/files"),
         "mem" => print_file("/sys/mem"),
         "ticks" => uprintln!("Timer ticks: {}", get_ticks()),
         "exit" => return true,
@@ -108,12 +102,6 @@ fn handle_command(cmd: &str) -> bool {
             uprintln!("[shell] Intentionally reading kernel .text (0x40200000)...");
             unsafe {
                 let _ = (0x4020_0000 as *const u64).read_volatile();
-            }
-        }
-        s if s.starts_with("cat ") => {
-            let path = s["cat ".len()..].trim();
-            if !path.is_empty() {
-                print_file(path);
             }
         }
         s if s.starts_with("run ") => {

@@ -23,6 +23,11 @@ const DISK_FILES: &[(&str, &str)] = &[
     ("ipc-client", "ipc-client"),
     ("echo", "echo"),
     ("upper", "upper"),
+    ("ls", "ls"),
+    ("cat", "cat"),
+    ("tee", "tee"),
+    ("cp", "cp"),
+    ("rm", "rm"),
 ];
 
 fn main() {

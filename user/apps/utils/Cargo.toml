@@ -11,5 +11,25 @@ path = "src/bin/echo.rs"
 name = "upper"
 path = "src/bin/upper.rs"
 
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
+
+[[bin]]
+name = "tee"
+path = "src/bin/tee.rs"
+
+[[bin]]
+name = "cp"
+path = "src/bin/cp.rs"
+
+[[bin]]
+name = "rm"
+path = "src/bin/rm.rs"
+
 [dependencies]
 liblaji = { path = "../../liblaji" }
