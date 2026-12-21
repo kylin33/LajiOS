@@ -28,24 +28,35 @@ extern "C" fn handle_sync_exception(frame: &mut TrapFrame) {
 #[unsafe(no_mangle)]
 extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
     let mut need_resched = false;
+    let cpu_id = hal_aarch64::cpu::cpu_id();
+    let per_cpu = crate::smp::current_cpu();
+
     if let Some(intid) = gic::ack_irq() {
         match intid {
+            gic::SGI_IPI_ID => {
+                per_cpu.sgi_irqs.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
             gic::TIMER_IRQ_ID => {
-                timer::handle_irq();
-                need_resched = true;
+                per_cpu.timer_irqs.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if cpu_id == 0 {
+                    timer::handle_irq();
+                    need_resched = true;
+                } else {
+                    timer::reload_secondary();
+                }
             }
             gic::UART_IRQ_ID => {
                 pl011::handle_irq();
                 crate::vfs::notify_console_rx();
-                need_resched = true;
+                if cpu_id == 0 {
+                    need_resched = true;
+                }
             }
-            _ => kprintln!("[IRQ] Unhandled interrupt ID: {}", intid),
+            _ => {}
         }
         gic::end_of_irq(intid);
     }
-    if need_resched {
-        crate::task::schedule();
-    }
+    if need_resched && cpu_id == 0 { crate::task::schedule(); }
 }
 
 #[unsafe(no_mangle)]

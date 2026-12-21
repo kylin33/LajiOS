@@ -173,6 +173,7 @@ fn boot_only(root: &Path, release: bool) -> Result<(), String> {
     qemu.current_dir(root).args([
         "-machine", "virt,gic-version=3",
         "-cpu", "cortex-a72",
+        "-smp", "4",
         "-nographic",
         "-global", "virtio-mmio.force-legacy=false",
         "-drive", &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),

@@ -6,3 +6,4 @@ pub mod mmu;
 pub mod sync;
 pub mod timer;
 pub mod trap;
+pub mod psci;

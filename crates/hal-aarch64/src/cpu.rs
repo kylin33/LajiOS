@@ -74,3 +74,39 @@ pub fn wait_for_interrupt() {
         asm!("wfi", options(nomem, nostack));
     }
 }
+
+/// 读取当前物理核编号 (MPIDR_EL1.Aff0)
+#[inline]
+pub fn cpu_id() -> usize {
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack)) };
+    (mpidr & 0xFF) as usize
+}
+
+/// 将本核 PerCpu 结构体指针写入 TPIDR_EL1
+#[inline]
+pub fn set_tpidr_el1(val: usize) {
+    unsafe { asm!("msr tpidr_el1, {}", in(reg) val as u64, options(nomem, nostack)) };
+}
+
+/// 读取当前核的 TPIDR_EL1
+#[inline]
+pub fn get_tpidr_el1() -> usize {
+    let val: u64;
+    unsafe { asm!("mrs {}, tpidr_el1", out(reg) val, options(nomem, nostack)) };
+    val as usize
+}
+
+/// 将指定内存区间的数据缓存清理至一致性点 (PoC)，供关闭 MMU 的从核安全读取
+pub fn clean_dcache_range(addr: usize, len: usize) {
+    const CACHE_LINE: usize = 64;
+    let mut cur = addr & !(CACHE_LINE - 1);
+    let end = addr + len;
+    unsafe {
+        while cur < end {
+            asm!("dc cvac, {}", in(reg) cur, options(nostack));
+            cur += CACHE_LINE;
+        }
+        asm!("dsb sy", options(nostack));
+    }
+}

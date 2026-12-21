@@ -36,3 +36,34 @@ pub fn handle_irq() {
     set_next_tick(interval);
     TICKS.fetch_add(1, Ordering::Relaxed);
 }
+
+/// 从核启动本核私有 Generic Timer（与主核同频率、500ms 周期）
+pub fn init_secondary() {
+    let freq: u64;
+    unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
+    let interval = freq / 2; // 500ms，与主核保持一致
+    unsafe {
+        asm!(
+            "msr cntp_tval_el0, {ival}",
+            "msr cntp_ctl_el0, {ctl}",
+            "isb",
+            ival = in(reg) interval,
+            ctl = in(reg) 1u64,
+            options(nomem, nostack)
+        );
+    }
+}
+
+/// 从核重载本核定时器（不递增全局 TICKS）
+pub fn reload_secondary() {
+    let freq: u64;
+    unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
+    let interval = freq / 2;
+    unsafe {
+        asm!(
+            "msr cntp_tval_el0, {ival}",
+            ival = in(reg) interval,
+            options(nomem, nostack)
+        );
+    }
+}

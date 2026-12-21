@@ -48,7 +48,7 @@ pub fn init() {
 
     // 4. 映射外设 MMIO (Device-nGnRnE)：GICD / GICR(Core 0) / PL011 UART
     identity_map_range(root, 0x0800_0000, 0x0801_0000, FLAGS_DEVICE, frame::alloc_frame);
-    identity_map_range(root, 0x080A_0000, 0x080C_0000, FLAGS_DEVICE, frame::alloc_frame);
+    identity_map_range(root, 0x080A_0000, 0x081A_0000, FLAGS_DEVICE, frame::alloc_frame);
     identity_map_range(root, 0x0900_0000, 0x0900_1000, FLAGS_DEVICE, frame::alloc_frame);
     identity_map_range(root, 0x0a00_0000, 0x0a00_4000, FLAGS_DEVICE, frame::alloc_frame);
 

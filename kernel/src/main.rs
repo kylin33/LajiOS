@@ -17,6 +17,7 @@ mod trap;
 mod user;
 mod vfs;
 mod wait_queue;
+mod smp;
 
 use core::panic::PanicInfo;
 
@@ -32,10 +33,11 @@ pub extern "C" fn rust_main() -> ! {
     blk::init();
     fs::init();
     task::init();
-
+    smp::init_primary();
     gic::init();
     pl011::init_rx_irq();
     let freq = timer::init();
+    smp::boot_secondary_cores();
     kprintln!("ARM Generic Timer initialized (freq={} Hz, timeslice=500ms)", freq);
 
     // 启动用户态 1 号进程 (PID 1 init)

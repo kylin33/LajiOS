@@ -120,6 +120,23 @@ impl VfsNode for DynamicTextNode {
     }
 }
 
+struct IpiTriggerNode;
+
+impl VfsNode for IpiTriggerNode {
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, SysError> {
+        Err(SysError::NotSupported)
+    }
+
+    fn write_at(&self, _offset: usize, data: &[u8]) -> Result<usize, SysError> {
+        crate::smp::send_ipi_all_others();
+        Ok(data.len())
+    }
+
+    fn size(&self) -> usize {
+        0
+    }
+}
+
 static TMPFS: SpinLock<BTreeMap<String, Arc<TmpFile>>> = SpinLock::new(BTreeMap::new());
 
 pub fn init() {
@@ -136,6 +153,23 @@ pub fn console_node() -> Arc<dyn VfsNode> {
 }
 
 pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
+    if path == "/sys/cpu" {
+        let mut text = String::new();
+        for (id, online, timer_irqs, sgi_irqs) in crate::smp::stats() {
+            use core::fmt::Write;
+            let _ = writeln!(
+                text,
+                "cpu{}: online={}, timer_irqs={}, sgi_irqs={}",
+                id, online, timer_irqs, sgi_irqs
+            );
+        }
+        return Ok(Arc::new(DynamicTextNode {
+            content: text.into_bytes(),
+        }));
+    }
+    if path == "/sys/ipi" {
+        return Ok(Arc::new(IpiTriggerNode));
+    }
     if path == "/sys/files" {
         let mut text = String::new();
         for (name, size) in list_files() {
