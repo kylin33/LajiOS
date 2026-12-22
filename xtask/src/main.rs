@@ -1,4 +1,5 @@
 mod mkfs;
+mod test_runner;
 
 use std::env;
 use std::fs;
@@ -48,6 +49,7 @@ fn main() {
         "disk" => build_disk(&root, release),
         "clean" => clean(&root),
         "boot" => boot_only(&root, release),
+        "test" => run_tests(&root, release),
         _ => {
             print_help();
             Ok(())
@@ -67,6 +69,8 @@ fn print_help() {
     println!("  build   Build user apps, disk.img, and kernel without launching QEMU");
     println!("  disk    Build user apps and pack disk.img only");
     println!("  clean   Clean build artifacts and disk.img");
+    println!("  boot    Build kernel and launch QEMU");
+    println!("  test    Run tests");
 }
 
 fn workspace_root() -> PathBuf {
@@ -108,7 +112,7 @@ fn build_packages(root: &Path, packages: &[&str], release: bool) -> Result<(), S
     run_cmd(&mut cmd)
 }
 
-fn build_disk(root: &Path, release: bool) -> Result<(), String> {
+fn pack_disk_to(root: &Path, out_path: &Path, release: bool) -> Result<(), String> {
     println!("[xtask] Building user apps...");
     build_packages(root, USER_PACKAGES, release)?;
 
@@ -118,8 +122,23 @@ fn build_disk(root: &Path, release: bool) -> Result<(), String> {
         .map(|&(disk_name, bin_name)| (disk_name, out_dir.join(bin_name)))
         .collect();
 
-    println!("[xtask] Packing disk.img...");
-    mkfs::build_disk_image(&root.join("disk.img"), &entries)
+    println!("[xtask] Packing {}...", out_path.display());
+    mkfs::build_disk_image(out_path, &entries)
+}
+
+fn build_disk(root: &Path, release: bool) -> Result<(), String> {
+    pack_disk_to(root, &root.join("disk.img"), release)
+}
+
+fn run_tests(root: &Path, release: bool) -> Result<(), String> {
+    let test_disk = root.join("target").join("test-disk.img");
+    pack_disk_to(root, &test_disk, release)?;
+
+    println!("[xtask] Building kernel...");
+    build_packages(root, &["lajios-kernel"], release)?;
+
+    let kernel_elf = target_dir(root, release).join("lajios-kernel");
+    test_runner::run_suite(root, &kernel_elf, &test_disk)
 }
 
 fn build_all(root: &Path, release: bool) -> Result<(), String> {
