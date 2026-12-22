@@ -8,6 +8,7 @@ use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal_aarch64::cpu;
+use hal_aarch64::gic;
 use hal_aarch64::mmu::{self, PhysAddr};
 use hal_aarch64::sync::SpinLock;
 
@@ -15,6 +16,7 @@ use crate::cap::HandleTable;
 use crate::kprintln;
 use crate::mm;
 use crate::mm::address_space::AddressSpace;
+use crate::smp::{self, MAX_CPUS};
 use crate::wait_queue::WaitQueue;
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024;
@@ -91,12 +93,26 @@ pub struct UserProcessState {
 struct Task {
     id: u64,
     name: String,
+    is_idle: bool,
+    wake_pending: bool,
     ctx: TaskContext,
     _stack: Option<Box<[u8]>>,
     user: Option<UserProcessState>,
 }
 
 impl Task {
+    fn new_idle(cpu_id: usize) -> Box<Self> {
+        Box::new(Self {
+            id: 0,
+            name: alloc::format!("idle/{}", cpu_id),
+            is_idle: true,
+            wake_pending: false,
+            ctx: TaskContext::default(),
+            _stack: None,
+            user: None,
+        })
+    }
+
     fn l0_pa(&self) -> PhysAddr {
         self.user
             .as_ref()
@@ -106,8 +122,8 @@ impl Task {
 }
 
 struct Scheduler {
-    current: Option<Box<Task>>,
-    idle_task: Option<Box<Task>>,
+    currents: [Option<Box<Task>>; MAX_CPUS],
+    idle_tasks: [Option<Box<Task>>; MAX_CPUS],
     ready_queue: VecDeque<Box<Task>>,
     blocked_tasks: BTreeMap<u64, Box<Task>>,
     dead_tasks: Vec<Box<Task>>,
@@ -116,19 +132,29 @@ struct Scheduler {
 impl Scheduler {
     const fn new() -> Self {
         Self {
-            current: None,
-            idle_task: None,
+            currents: [const { None }; MAX_CPUS],
+            idle_tasks: [const { None }; MAX_CPUS],
             ready_queue: VecDeque::new(),
             blocked_tasks: BTreeMap::new(),
             dead_tasks: Vec::new(),
         }
     }
 
-    fn take_next(&mut self) -> Box<Task> {
+    fn take_next(&mut self, cpu_id: usize) -> Box<Task> {
         self.ready_queue
             .pop_front()
-            .or_else(|| self.idle_task.take())
+            .or_else(|| self.idle_tasks[cpu_id].take())
             .expect("no runnable or idle task left")
+    }
+
+    /// 查找一个当前正处于 idle 休眠的其他在线核心
+    fn find_idle_other_cpu(&self, me: usize) -> Option<usize> {
+        for c in 0..MAX_CPUS {
+            if c != me && self.currents[c].as_ref().is_some_and(|t| t.is_idle) {
+                return Some(c);
+            }
+        }
+        None
     }
 }
 
@@ -138,16 +164,19 @@ static SCHEDULER: SpinLock<Scheduler> = SpinLock::new(Scheduler::new());
 static EXITED_PROCS: SpinLock<BTreeMap<u64, i64>> = SpinLock::new(BTreeMap::new());
 static PROC_EXIT_WAITERS: WaitQueue = WaitQueue::new();
 
+#[inline]
+fn cur_cpu() -> usize {
+    cpu::cpu_id().min(MAX_CPUS - 1)
+}
+
 pub fn init() {
-    let boot_task = Box::new(Task {
-        id: 0,
-        name: "idle".to_string(),
-        ctx: TaskContext::default(),
-        _stack: None,
-        user: None,
-    });
-    SCHEDULER.lock().current = Some(boot_task);
-    kprintln!("Task scheduler initialized (event-driven blocking, idle = #0).");
+    SCHEDULER.lock().currents[0] = Some(Task::new_idle(0));
+    kprintln!("Task scheduler initialized (SMP multi-core, event-driven blocking).");
+}
+
+/// 从核上线后初始化本核的 idle 任务槽位
+pub fn init_secondary(cpu_id: usize) {
+    SCHEDULER.lock().currents[cpu_id] = Some(Task::new_idle(cpu_id));
 }
 
 fn spawn_internal(
@@ -169,12 +198,21 @@ fn spawn_internal(
     let task = Box::new(Task {
         id,
         name: name.to_string(),
+        is_idle: false,
+        wake_pending: false,
         ctx,
         _stack: Some(stack),
         user,
     });
 
-    SCHEDULER.lock().ready_queue.push_back(task);
+    let target_cpu = {
+        let mut sched = SCHEDULER.lock();
+        sched.ready_queue.push_back(task);
+        sched.find_idle_other_cpu(cur_cpu())
+    };
+    if let Some(c) = target_cpu {
+        gic::send_sgi(c, gic::SGI_IPI_ID);
+    }
     id
 }
 
@@ -208,27 +246,30 @@ pub fn spawn_user(
 }
 
 pub fn current_launch_info() -> Option<UserLaunchInfo> {
+    let c = cur_cpu();
     SCHEDULER
         .lock()
-        .current
+        .currents[c]
         .as_ref()
         .and_then(|t| t.user.as_ref())
         .map(|u| u.launch)
 }
 
 pub fn current_id() -> u64 {
+    let c = cur_cpu();
     SCHEDULER
         .lock()
-        .current
+        .currents[c]
         .as_ref()
         .map(|t| t.id)
         .unwrap_or(0)
 }
 
 pub fn current_handles() -> Option<Arc<SpinLock<HandleTable>>> {
+    let c = cur_cpu();
     SCHEDULER
         .lock()
-        .current
+        .currents[c]
         .as_ref()
         .and_then(|t| t.user.as_ref())
         .map(|u| Arc::clone(&u.handles))
@@ -238,8 +279,9 @@ pub fn is_valid_user_range(ptr: usize, len: usize) -> bool {
     let Some(end) = ptr.checked_add(len) else {
         return false;
     };
+    let c = cur_cpu();
     let sched = SCHEDULER.lock();
-    let Some(user) = sched.current.as_ref().and_then(|t| t.user.as_ref()) else {
+    let Some(user) = sched.currents[c].as_ref().and_then(|t| t.user.as_ref()) else {
         return false;
     };
     user.space
@@ -248,11 +290,10 @@ pub fn is_valid_user_range(ptr: usize, len: usize) -> bool {
         .any(|&(start, stop)| ptr >= start && end <= stop)
 }
 
-/// 为当前运行中的用户进程执行匿名内存映射
 pub fn mmap_current(pages: usize) -> Result<usize, lajios_abi::SysError> {
+    let c = cur_cpu();
     let mut sched = SCHEDULER.lock();
-    let user = sched
-        .current
+    let user = sched.currents[c]
         .as_mut()
         .and_then(|t| t.user.as_mut())
         .ok_or(lajios_abi::SysError::PermissionDenied)?;
@@ -260,19 +301,26 @@ pub fn mmap_current(pages: usize) -> Result<usize, lajios_abi::SysError> {
 }
 
 pub fn current_name() -> String {
+    let c = cur_cpu();
     SCHEDULER
         .lock()
-        .current
+        .currents[c]
         .as_ref()
         .map(|t| t.name.clone())
         .unwrap_or_else(|| "<none>".to_string())
+}
+
+pub fn clear_wake_pending() {
+    let c = cur_cpu();
+    if let Some(t) = SCHEDULER.lock().currents[c].as_mut() {
+        t.wake_pending = false;
+    }
 }
 
 pub fn record_idle_wfi() {
     IDLE_WFI_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-/// 返回 (就绪任务数, 阻塞任务数, idle wfi 休眠次数)
 pub fn stats() -> (usize, usize, u64) {
     let sched = SCHEDULER.lock();
     (
@@ -282,88 +330,133 @@ pub fn stats() -> (usize, usize, u64) {
     )
 }
 
-/// 将当前任务移入 blocked_tasks 并切到下一个就绪任务（或 idle）
-/// 调用前必须已关闭本地 IRQ（由 WaitQueue::wait_until 保证）
-pub fn block_current() {
-    let (reap_list, prev_ctx, next_ctx, prev_l0, next_l0) = {
-        let mut sched = SCHEDULER.lock();
-        let reap: Vec<Box<Task>> = sched.dead_tasks.drain(..).collect();
+/// 上下文切换返回后统一收尾：在持有 SCHEDULER 锁期间摘取 dead_tasks，释放锁后再安全 drop
+fn finish_switch() {
+    let reap: Vec<Box<Task>> = unsafe {
+        let sched = SCHEDULER.get_mut_unchecked();
+        sched.dead_tasks.drain(..).collect()
+    };
+    unsafe {
+        SCHEDULER.unlock_raw();
+    }
+    drop(reap);
+}
 
-        let prev = sched.current.take().expect("no current task to block");
-        assert_ne!(prev.id, 0, "idle task must never block");
+/// 将当前任务移入 blocked_tasks 并切到下一个就绪任务（或本核 idle）
+/// 调用前已由 WaitQueue::wait_until 关中断
+pub fn block_current() {
+    let saved_daif = cpu::disable_irq_save();
+    let c = cur_cpu();
+
+    let (prev_ctx, next_ctx, prev_l0, next_l0) = unsafe {
+        let sched = SCHEDULER.lock_raw_no_irq();
+
+        // 若在入队后已被其他核唤醒，放弃休眠直接返回重新检查条件
+        if let Some(cur) = sched.currents[c].as_mut() {
+            if cur.wake_pending {
+                cur.wake_pending = false;
+                SCHEDULER.unlock_raw();
+                cpu::restore_daif(saved_daif);
+                return;
+            }
+        }
+
+        let prev = sched.currents[c].take().expect("no current task to block");
+        assert!(!prev.is_idle, "idle task must never block");
 
         let prev_id = prev.id;
         let prev_l0 = prev.l0_pa();
         sched.blocked_tasks.insert(prev_id, prev);
-        // Box<Task> 在堆上的地址固定，即使 BTreeMap 后续调整节点也不会失效
         let prev_ctx = &mut sched.blocked_tasks.get_mut(&prev_id).unwrap().ctx as *mut TaskContext;
 
-        let next = sched.take_next();
+        let next = sched.take_next(c);
         let next_l0 = next.l0_pa();
-        sched.current = Some(next);
-        let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
+        sched.currents[c] = Some(next);
+        let next_ctx = &sched.currents[c].as_ref().unwrap().ctx as *const TaskContext;
 
-        (reap, prev_ctx, next_ctx, prev_l0, next_l0)
+        (prev_ctx, next_ctx, prev_l0, next_l0)
     };
 
-    drop(reap_list);
-
+    smp::current_cpu().ctx_switches.fetch_add(1, Ordering::Relaxed);
     if next_l0 != prev_l0 {
         mmu::switch_ttbr0(next_l0);
     }
     unsafe {
         switch_context(prev_ctx, next_ctx);
     }
+    finish_switch();
+    cpu::restore_daif(saved_daif);
 }
 
-/// 将指定阻塞任务移回就绪队列
+/// 将指定阻塞任务移回就绪队列；若仍在某核运行中则置位 wake_pending 防丢唤醒
 pub fn wake_task(tid: u64) {
-    let mut sched = SCHEDULER.lock();
-    if let Some(task) = sched.blocked_tasks.remove(&tid) {
-        sched.ready_queue.push_back(task);
+    let target_cpu = {
+        let mut sched = SCHEDULER.lock();
+        if let Some(mut task) = sched.blocked_tasks.remove(&tid) {
+            task.wake_pending = false;
+            sched.ready_queue.push_back(task);
+            sched.find_idle_other_cpu(cur_cpu())
+        } else {
+            for slot in sched.currents.iter_mut() {
+                if let Some(t) = slot.as_mut() {
+                    if t.id == tid {
+                        t.wake_pending = true;
+                        break;
+                    }
+                }
+            }
+            None
+        }
+    };
+
+    if let Some(c) = target_cpu {
+        gic::send_sgi(c, gic::SGI_IPI_ID);
     }
 }
 
 pub fn schedule() {
     let saved_daif = cpu::disable_irq_save();
+    let c = cur_cpu();
 
-    let (reap_list, switch_info) = {
-        let mut sched = SCHEDULER.lock();
-        let reap: Vec<Box<Task>> = sched.dead_tasks.drain(..).collect();
+    let switch_info = unsafe {
+        let sched = SCHEDULER.lock_raw_no_irq();
 
-        if sched.current.is_none() || sched.ready_queue.is_empty() {
-            (reap, None)
+        if sched.currents[c].is_none() || sched.ready_queue.is_empty() {
+            let reap: Vec<Box<Task>> = sched.dead_tasks.drain(..).collect();
+            SCHEDULER.unlock_raw();
+            drop(reap);
+            None
         } else {
-            let prev = sched.current.take().unwrap();
+            let prev = sched.currents[c].take().unwrap();
             let next = sched.ready_queue.pop_front().unwrap();
 
             let prev_l0 = prev.l0_pa();
             let next_l0 = next.l0_pa();
 
-            let prev_ctx = if prev.id == 0 {
-                sched.idle_task = Some(prev);
-                &mut sched.idle_task.as_mut().unwrap().ctx as *mut TaskContext
+            let prev_ctx = if prev.is_idle {
+                sched.idle_tasks[c] = Some(prev);
+                &mut sched.idle_tasks[c].as_mut().unwrap().ctx as *mut TaskContext
             } else {
                 sched.ready_queue.push_back(prev);
                 &mut sched.ready_queue.back_mut().unwrap().ctx as *mut TaskContext
             };
 
-            sched.current = Some(next);
-            let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
+            sched.currents[c] = Some(next);
+            let next_ctx = &sched.currents[c].as_ref().unwrap().ctx as *const TaskContext;
 
-            (reap, Some((prev_ctx, next_ctx, prev_l0, next_l0)))
+            Some((prev_ctx, next_ctx, prev_l0, next_l0))
         }
     };
 
-    drop(reap_list);
-
     if let Some((prev_ctx, next_ctx, prev_l0, next_l0)) = switch_info {
+        smp::current_cpu().ctx_switches.fetch_add(1, Ordering::Relaxed);
         if next_l0 != prev_l0 {
             mmu::switch_ttbr0(next_l0);
         }
         unsafe {
             switch_context(prev_ctx, next_ctx);
         }
+        finish_switch();
     }
 
     cpu::restore_daif(saved_daif);
@@ -381,7 +474,10 @@ pub fn wait_pid(pid: u64) -> Result<i64, lajios_abi::SysError> {
 
         let alive = {
             let sched = SCHEDULER.lock();
-            let in_cur = sched.current.as_ref().is_some_and(|t| t.id == pid);
+            let in_cur = sched
+                .currents
+                .iter()
+                .any(|slot| slot.as_ref().is_some_and(|t| t.id == pid));
             let in_ready = sched.ready_queue.iter().any(|t| t.id == pid);
             let in_blocked = sched.blocked_tasks.contains_key(&pid);
             in_cur || in_ready || in_blocked
@@ -399,6 +495,8 @@ pub fn wait_pid(pid: u64) -> Result<i64, lajios_abi::SysError> {
 
 #[unsafe(no_mangle)]
 extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
+    // 刚从 switch_context 切入新任务：必须先完成锁交接再开中断
+    finish_switch();
     cpu::enable_irq();
     let adapter: fn(usize) = unsafe { core::mem::transmute(adapter_addr) };
     adapter(arg);
@@ -407,11 +505,11 @@ extern "C" fn rust_task_entry(adapter_addr: usize, arg: usize) -> ! {
 
 pub fn exit_current(code: i64) -> ! {
     cpu::disable_irq_save();
+    let c = cur_cpu();
 
     let exiting_user_pid = {
         let sched = SCHEDULER.lock();
-        sched
-            .current
+        sched.currents[c]
             .as_ref()
             .and_then(|t| t.user.as_ref().map(|_| t.id))
     };
@@ -421,21 +519,22 @@ pub fn exit_current(code: i64) -> ! {
         PROC_EXIT_WAITERS.wake_all();
     }
 
-    let (old_ctx, next_ctx, next_l0) = {
-        let mut sched = SCHEDULER.lock();
-        let old = sched.current.take().expect("no current task to exit");
-        let next = sched.take_next();
+    let (old_ctx, next_ctx, next_l0) = unsafe {
+        let sched = SCHEDULER.lock_raw_no_irq();
+        let old = sched.currents[c].take().expect("no current task to exit");
+        let next = sched.take_next(c);
         let next_l0 = next.l0_pa();
 
         sched.dead_tasks.push(old);
         let old_ctx = &mut sched.dead_tasks.last_mut().unwrap().ctx as *mut TaskContext;
 
-        sched.current = Some(next);
-        let next_ctx = &sched.current.as_ref().unwrap().ctx as *const TaskContext;
+        sched.currents[c] = Some(next);
+        let next_ctx = &sched.currents[c].as_ref().unwrap().ctx as *const TaskContext;
 
         (old_ctx, next_ctx, next_l0)
     };
 
+    smp::current_cpu().ctx_switches.fetch_add(1, Ordering::Relaxed);
     mmu::switch_ttbr0(next_l0);
     unsafe {
         switch_context(old_ctx, next_ctx);

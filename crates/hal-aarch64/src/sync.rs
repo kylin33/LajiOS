@@ -40,6 +40,28 @@ impl<T> SpinLock<T> {
             saved_daif,
         }
     }
+    
+    /// 在已关中断前提下获取底层自旋锁（供跨 switch_context 锁交接使用）
+    pub unsafe fn lock_raw_no_irq(&self) -> &mut T {
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        unsafe { &mut *self.data.get() }
+    }
+
+    /// 在已持有底层锁时获取可变引用（用于 finish_switch）
+    pub unsafe fn get_mut_unchecked(&self) -> &mut T {
+        unsafe { &mut *self.data.get() }
+    }
+
+    /// 释放由 lock_raw_no_irq 获取的底层锁（不修改 DAIF）
+    pub unsafe fn unlock_raw(&self) {
+        self.locked.store(false, Ordering::Release);
+    }
 }
 
 impl<T> Deref for SpinLockGuard<'_, T> {

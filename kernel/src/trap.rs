@@ -35,15 +35,16 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
         match intid {
             gic::SGI_IPI_ID => {
                 per_cpu.sgi_irqs.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                need_resched = true;
             }
             gic::TIMER_IRQ_ID => {
                 per_cpu.timer_irqs.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 if cpu_id == 0 {
                     timer::handle_irq();
-                    need_resched = true;
                 } else {
                     timer::reload_secondary();
                 }
+                need_resched = true;
             }
             gic::UART_IRQ_ID => {
                 pl011::handle_irq();
@@ -56,7 +57,9 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
         }
         gic::end_of_irq(intid);
     }
-    if need_resched && cpu_id == 0 { crate::task::schedule(); }
+    if need_resched { 
+        crate::task::schedule(); 
+    }
 }
 
 #[unsafe(no_mangle)]

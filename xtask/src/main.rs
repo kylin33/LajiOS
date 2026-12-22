@@ -28,6 +28,8 @@ const DISK_FILES: &[(&str, &str)] = &[
     ("tee", "tee"),
     ("cp", "cp"),
     ("rm", "rm"),
+    ("smp_test", "smp_test"),
+
 ];
 
 fn main() {
@@ -128,28 +130,7 @@ fn build_all(root: &Path, release: bool) -> Result<(), String> {
 
 fn run_os(root: &Path, release: bool) -> Result<(), String> {
     build_all(root, release)?;
-
-    let kernel_elf = target_dir(root, release).join("lajios-kernel");
-    let disk_img = root.join("disk.img");
-
-    println!("[xtask] Launching QEMU...");
-    let mut qemu = Command::new("qemu-system-aarch64");
-    qemu.current_dir(root).args([
-        "-machine",
-        "virt,gic-version=3",
-        "-cpu",
-        "cortex-a72",
-        "-nographic",
-        "-global",
-        "virtio-mmio.force-legacy=false",
-        "-drive",
-        &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),
-        "-device",
-        "virtio-blk-device,drive=hd0",
-        "-kernel",
-        kernel_elf.to_str().ok_or("Invalid kernel path")?,
-    ]);
-    run_cmd(&mut qemu)
+    boot_only(root, release)
 }
 
 fn clean(root: &Path) -> Result<(), String> {

@@ -317,3 +317,16 @@ pub fn remove(path: &str) -> Result<(), SysError> {
     }
     decode_result(raw).map(|_| ())
 }
+
+pub fn get_cpu() -> usize {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::GetCpu as u64,
+            lateout("x0") raw,
+            options(nomem, nostack)
+        );
+    }
+    raw as usize
+}

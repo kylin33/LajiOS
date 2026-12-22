@@ -155,12 +155,12 @@ pub fn console_node() -> Arc<dyn VfsNode> {
 pub fn open(path: &str, create: bool) -> Result<Arc<dyn VfsNode>, SysError> {
     if path == "/sys/cpu" {
         let mut text = String::new();
-        for (id, online, timer_irqs, sgi_irqs) in crate::smp::stats() {
+        for (id, online, timer_irqs, sgi_irqs, switches) in crate::smp::stats() {
             use core::fmt::Write;
             let _ = writeln!(
                 text,
-                "cpu{}: online={}, timer_irqs={}, sgi_irqs={}",
-                id, online, timer_irqs, sgi_irqs
+                "cpu{}: online={}, timer_irqs={}, sgi_irqs={}, ctx_switches={}",
+                id, online, timer_irqs, sgi_irqs, switches
             );
         }
         return Ok(Arc::new(DynamicTextNode {

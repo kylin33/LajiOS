@@ -153,7 +153,7 @@ pub fn enable(l0_pa: PhysAddr) {
 
 pub fn flush_tlb() {
     unsafe {
-        asm!("dsb ish", "tlbi vmalle1", "dsb ish", "isb", options(nomem, nostack));
+        asm!("dsb ish", "tlbi vmalle1is", "dsb ish", "isb", options(nomem, nostack));
     }
 }
 

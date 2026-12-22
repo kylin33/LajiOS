@@ -31,5 +31,9 @@ path = "src/bin/cp.rs"
 name = "rm"
 path = "src/bin/rm.rs"
 
+[[bin]]
+name = "smp_test"
+path = "src/bin/smp_test.rs"
+
 [dependencies]
 liblaji = { path = "../../liblaji" }

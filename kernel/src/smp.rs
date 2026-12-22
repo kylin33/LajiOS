@@ -19,6 +19,7 @@ pub struct PerCpu {
     pub online: AtomicBool,
     pub timer_irqs: AtomicU64,
     pub sgi_irqs: AtomicU64,
+    pub ctx_switches: AtomicU64,
 }
 
 impl PerCpu {
@@ -28,6 +29,7 @@ impl PerCpu {
             online: AtomicBool::new(false),
             timer_irqs: AtomicU64::new(0),
             sgi_irqs: AtomicU64::new(0),
+            ctx_switches: AtomicU64::new(0),
         }
     }
 }
@@ -114,12 +116,15 @@ extern "C" fn secondary_rust_entry(info: *const SecondaryBootInfo) -> ! {
     timer::init_secondary();
 
     kprintln!("[SMP] Core {} booted (MMU + GICR + Timer ready).", cpu_id);
+    crate::task::init_secondary(cpu_id);
     PER_CPU[cpu_id].online.store(true, Ordering::Release);
 
     // 3. 开启中断并进入低功耗 WFI 休眠，等待时钟或核间中断
     cpu::enable_irq();
     loop {
+        crate::task::record_idle_wfi();
         cpu::wait_for_interrupt();
+        crate::task::schedule();
     }
 }
 
@@ -133,8 +138,8 @@ pub fn send_ipi_all_others() {
     }
 }
 
-/// 返回各核运行统计：(cpu_id, online, timer_irqs, sgi_irqs)
-pub fn stats() -> [(usize, bool, u64, u64); MAX_CPUS] {
+/// 返回各核运行统计：(cpu_id, online, timer_irqs, sgi_irqs, ctx_switches)
+pub fn stats() -> [(usize, bool, u64, u64, u64); MAX_CPUS] {
     core::array::from_fn(|i| {
         let c = &PER_CPU[i];
         (
@@ -142,6 +147,7 @@ pub fn stats() -> [(usize, bool, u64, u64); MAX_CPUS] {
             c.online.load(Ordering::Acquire),
             c.timer_irqs.load(Ordering::Relaxed),
             c.sgi_irqs.load(Ordering::Relaxed),
+            c.ctx_switches.load(Ordering::Relaxed),
         )
     })
 } 

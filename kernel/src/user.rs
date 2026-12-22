@@ -184,6 +184,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
     match ec {
         0x15 => {
             let res = match SyscallId::try_from(frame.regs[8]) {
+                Ok(SyscallId::GetCpu) => Ok(hal_aarch64::cpu::cpu_id()),
                 Ok(SyscallId::Write) => {
                     let handle = frame.regs[0] as u32;
                     let ptr = frame.regs[1] as usize;

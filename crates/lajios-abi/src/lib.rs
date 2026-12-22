@@ -24,6 +24,7 @@ pub enum SyscallId {
     Mmap = 9,
     CreateChannel = 10,
     Remove = 11,
+    GetCpu = 12,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -42,6 +43,7 @@ impl TryFrom<u64> for SyscallId {
             9 => Ok(Self::Mmap),
             10 => Ok(Self::CreateChannel),
             11 => Ok(Self::Remove),
+            12 => Ok(Self::GetCpu),
             _ => Err(SysError::InvalidSyscall),
         }
     }

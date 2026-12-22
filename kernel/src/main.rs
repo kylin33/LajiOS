@@ -48,7 +48,9 @@ pub extern "C" fn rust_main() -> ! {
 
     // Core 0 空闲循环 (PID 0 idle)
     loop {
+        task::record_idle_wfi();
         cpu::wait_for_interrupt();
+        task::schedule();
     }
 }
 
@@ -56,8 +58,6 @@ pub extern "C" fn rust_main() -> ! {
 fn panic(info: &PanicInfo) -> ! {
     kprintln!("KERNEL PANIC: {}", info);
     loop {
-        task::record_idle_wfi();
         cpu::wait_for_interrupt();
-        task::schedule();
     }
 }
