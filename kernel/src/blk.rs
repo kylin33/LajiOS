@@ -56,21 +56,15 @@ const SECTORS_PER_BLOCK: usize = BLOCK_SIZE / SECTOR_SIZE;
 pub fn read_block(block_id: u32, buf: &mut [u8]) -> Result<(), &'static str> {
     assert_eq!(buf.len(), BLOCK_SIZE);
     let base_sector = block_id as u64 * SECTORS_PER_BLOCK as u64;
-    let mut sec = [0u8; SECTOR_SIZE];
-    for i in 0..SECTORS_PER_BLOCK {
-        read_sector(base_sector + i as u64, &mut sec)?;
-        buf[i * SECTOR_SIZE..(i + 1) * SECTOR_SIZE].copy_from_slice(&sec);
-    }
-    Ok(())
+    let mut guard = ROOT_DISK.lock();
+    let dev = guard.as_mut().ok_or("No block device attached")?;
+    dev.read_sectors(base_sector, buf)
 }
 
 pub fn write_block(block_id: u32, buf: &[u8]) -> Result<(), &'static str> {
     assert_eq!(buf.len(), BLOCK_SIZE);
     let base_sector = block_id as u64 * SECTORS_PER_BLOCK as u64;
-    let mut sec = [0u8; SECTOR_SIZE];
-    for i in 0..SECTORS_PER_BLOCK {
-        sec.copy_from_slice(&buf[i * SECTOR_SIZE..(i + 1) * SECTOR_SIZE]);
-        write_sector(base_sector + i as u64, &sec)?;
-    }
-    Ok(())
+    let mut guard = ROOT_DISK.lock();
+    let dev = guard.as_mut().ok_or("No block device attached")?;
+    dev.write_sectors(base_sector, buf)
 }

@@ -140,6 +140,7 @@ impl LajiFs {
         }
     }
 
+    #[allow(dead_code)]
     fn get_block(&self, inode_idx: usize, logical_blk: usize) -> Result<u32, SysError> {
         let inode = &self.inodes[inode_idx];
         if logical_blk < DIRECT_BLOCKS {
@@ -223,6 +224,7 @@ impl VfsNode for DiskFile {
         let to_read = (size - offset).min(buf.len());
         let mut copied = 0;
         let mut blk_buf = vec![0u8; BLOCK_SIZE];
+        let mut ind_cache: Option<Vec<u8>> = None;
 
         while copied < to_read {
             let cur_off = offset + copied;
@@ -230,7 +232,25 @@ impl VfsNode for DiskFile {
             let in_blk_off = cur_off % BLOCK_SIZE;
             let chunk = (BLOCK_SIZE - in_blk_off).min(to_read - copied);
 
-            let phys_blk = fs.get_block(self.inode_idx, logical_blk)?;
+            let phys_blk = if logical_blk < DIRECT_BLOCKS {
+                inode.direct[logical_blk]
+            } else {
+                let ind_idx = logical_blk - DIRECT_BLOCKS;
+                if ind_idx >= INDIRECT_PTRS || inode.indirect == 0 {
+                    0
+                } else {
+                    if ind_cache.is_none() {
+                        let mut tmp = vec![0u8; BLOCK_SIZE];
+                        blk::read_block(inode.indirect, &mut tmp)
+                            .map_err(|_| SysError::NotSupported)?;
+                        ind_cache = Some(tmp);
+                    }
+                    let ind_buf = ind_cache.as_ref().unwrap();
+                    let p = ind_idx * 4;
+                    u32::from_le_bytes(ind_buf[p..p + 4].try_into().unwrap())
+                }
+            };
+
             if phys_blk == 0 {
                 buf[copied..copied + chunk].fill(0);
             } else {

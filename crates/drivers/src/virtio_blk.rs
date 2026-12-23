@@ -3,12 +3,15 @@ use core::sync::atomic::{Ordering, fence};
 use hal_aarch64::mmu::PhysAddr;
 
 pub const SECTOR_SIZE: usize = 512;
+pub const MAX_IO_BYTES: usize = 4096;
 
 /// 统一块设备接口（后续文件系统仅依赖此 Trait）
 pub trait BlockDevice: Send + Sync {
     fn capacity_sectors(&self) -> u64;
     fn read_sector(&mut self, sector: u64, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), &'static str>;
     fn write_sector(&mut self, sector: u64, buf: &[u8; SECTOR_SIZE]) -> Result<(), &'static str>;
+    fn read_sectors(&mut self, start_sector: u64, buf: &mut [u8]) -> Result<(), &'static str>;
+    fn write_sectors(&mut self, start_sector: u64, buf: &[u8]) -> Result<(), &'static str>;
 }
 
 // VirtIO-MMIO Modern (v2) 寄存器偏移
@@ -89,7 +92,8 @@ pub struct VirtioBlk {
     base: usize,
     capacity_sectors: u64,
     queue_pa: usize,
-    bounce_pa: usize,
+    meta_pa: usize,
+    data_pa: usize,
     avail_idx: u16,
     last_used_idx: u16,
 }
@@ -123,13 +127,15 @@ impl VirtioBlk {
         }
 
         let queue_pa = alloc_frame().ok_or("OOM allocating VirtQueue frame")?.as_usize();
-        let bounce_pa = alloc_frame().ok_or("OOM allocating DMA bounce frame")?.as_usize();
+        let meta_pa = alloc_frame().ok_or("OOM allocating DMA meta frame")?.as_usize();
+        let data_pa = alloc_frame().ok_or("OOM allocating DMA data frame")?.as_usize();
 
         let mut dev = Self {
             base,
             capacity_sectors: 0,
             queue_pa,
-            bounce_pa,
+            meta_pa,
+            data_pa,
             avail_idx: 0,
             last_used_idx: 0,
         };
@@ -186,28 +192,39 @@ impl VirtioBlk {
         self.base
     }
 
-    fn do_io(&mut self, sector: u64, is_write: bool, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), &'static str> {
-        if sector >= self.capacity_sectors {
+    fn do_io_raw(
+        &mut self,
+        start_sector: u64,
+        is_write: bool,
+        buf_ptr: *mut u8,
+        len: usize,
+    ) -> Result<(), &'static str> {
+        if len == 0 || len > MAX_IO_BYTES || (len % SECTOR_SIZE) != 0 {
+            return Err("Invalid I/O length (must be 512..=4096, multiple of 512)");
+        }
+        let num_sectors = (len / SECTOR_SIZE) as u64;
+        if start_sector
+            .checked_add(num_sectors)
+            .is_none_or(|end| end > self.capacity_sectors)
+        {
             return Err("Sector out of range");
         }
 
-        let hdr_pa = self.bounce_pa;
-        let data_pa = self.bounce_pa + 0x100;
-        let status_pa = self.bounce_pa + 0x300;
+        let hdr_pa = self.meta_pa;
+        let status_pa = self.meta_pa + 0x100;
+        let data_pa = self.data_pa;
 
         unsafe {
-            // 填充请求头与 DMA 中转数据
             (hdr_pa as *mut VirtioBlkReqHeader).write_volatile(VirtioBlkReqHeader {
                 req_type: if is_write { VIRTIO_BLK_T_OUT } else { VIRTIO_BLK_T_IN },
                 reserved: 0,
-                sector,
+                sector: start_sector,
             });
             if is_write {
-                core::ptr::copy_nonoverlapping(buf.as_ptr(), data_pa as *mut u8, SECTOR_SIZE);
+                core::ptr::copy_nonoverlapping(buf_ptr as *const u8, data_pa as *mut u8, len);
             }
             (status_pa as *mut u8).write_volatile(0xFF);
 
-            // 组装 3 节点描述符链: 0(Header) -> 1(Data) -> 2(Status)
             let descs = self.queue_pa as *mut VirtqDesc;
             descs.add(0).write_volatile(VirtqDesc {
                 addr: hdr_pa as u64,
@@ -217,7 +234,7 @@ impl VirtioBlk {
             });
             descs.add(1).write_volatile(VirtqDesc {
                 addr: data_pa as u64,
-                len: SECTOR_SIZE as u32,
+                len: len as u32,
                 flags: VIRTQ_DESC_F_NEXT | if is_write { 0 } else { VIRTQ_DESC_F_WRITE },
                 next: 2,
             });
@@ -228,7 +245,6 @@ impl VirtioBlk {
                 next: 0,
             });
 
-            // 推入 Available Ring 并通知设备
             let avail = (self.queue_pa + 0x100) as *mut VirtqAvail;
             let slot = (self.avail_idx as usize) % QUEUE_SIZE;
             core::ptr::write_volatile(&mut (*avail).ring[slot], 0);
@@ -240,7 +256,6 @@ impl VirtioBlk {
 
         self.write_reg(REG_QUEUE_NOTIFY, 0);
 
-        // 轮询 Used Ring 等待设备完成 DMA
         let used = (self.queue_pa + 0x800) as *const VirtqUsed;
         while unsafe { core::ptr::read_volatile(&(*used).idx) } == self.last_used_idx {
             core::hint::spin_loop();
@@ -260,7 +275,7 @@ impl VirtioBlk {
 
         if !is_write {
             unsafe {
-                core::ptr::copy_nonoverlapping(data_pa as *const u8, buf.as_mut_ptr(), SECTOR_SIZE);
+                core::ptr::copy_nonoverlapping(data_pa as *const u8, buf_ptr, len);
             }
         }
         Ok(())
@@ -273,11 +288,18 @@ impl BlockDevice for VirtioBlk {
     }
 
     fn read_sector(&mut self, sector: u64, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), &'static str> {
-        self.do_io(sector, false, buf)
+        self.do_io_raw(sector, false, buf.as_mut_ptr(), SECTOR_SIZE)
     }
 
     fn write_sector(&mut self, sector: u64, buf: &[u8; SECTOR_SIZE]) -> Result<(), &'static str> {
-        let mut copy = *buf;
-        self.do_io(sector, true, &mut copy)
+        self.do_io_raw(sector, true, buf.as_ptr() as *mut u8, SECTOR_SIZE)
+    }
+
+    fn read_sectors(&mut self, start_sector: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        self.do_io_raw(start_sector, false, buf.as_mut_ptr(), buf.len())
+    }
+
+    fn write_sectors(&mut self, start_sector: u64, buf: &[u8]) -> Result<(), &'static str> {
+        self.do_io_raw(start_sector, true, buf.as_ptr() as *mut u8, buf.len())
     }
 }
