@@ -67,3 +67,13 @@ pub fn reload_secondary() {
         );
     }
 }
+
+pub fn uptime_ms() -> u64 {
+    let cnt: u64;
+    let freq: u64;
+    unsafe {
+        asm!("mrs {}, cntpct_el0", out(reg) cnt, options(nomem, nostack));
+        asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack));
+    }
+    if freq == 0 { 0 } else { cnt / (freq / 1000) }
+}

@@ -76,7 +76,6 @@ pub fn init_rx_irq() {
     }
 }
 
-/// 串口中断处理函数：排空硬件接收 FIFO 并唤醒等待的异步协程
 pub fn handle_irq() {
     let fr = (PL011_BASE + UART_FR) as *const u32;
     let dr = (PL011_BASE + UART_DR) as *const u32;
@@ -85,14 +84,22 @@ pub fn handle_irq() {
     let waker = {
         let mut rx = RX_STATE.lock();
         unsafe {
-            while (fr.read_volatile() & FR_RXFE) == 0 {
-                let byte = (dr.read_volatile() & 0xFF) as u8;
-                rx.buf.push_back(byte);
+            // 先清中断标志，再检查并排空寄存器：
+            // - 若在清 ICR 前有字节到达，本轮循环必会将其读出；
+            // - 若在确认 FR_RXFE==1 之后有新字节到达，后续不再写 ICR，硬件会立即重新触发 IRQ。
+            loop {
+                icr.write_volatile(INT_RX_AND_RT);
+                if (fr.read_volatile() & FR_RXFE) != 0 {
+                    break;
+                }
+                while (fr.read_volatile() & FR_RXFE) == 0 {
+                    let byte = (dr.read_volatile() & 0xFF) as u8;
+                    rx.buf.push_back(byte);
+                }
             }
-            icr.write_volatile(INT_RX_AND_RT);
         }
         rx.waker.take()
-    }; // 先释放 RX_STATE 锁，再调用 wake()，避免锁嵌套
+    };
 
     if let Some(w) = waker {
         w.wake();

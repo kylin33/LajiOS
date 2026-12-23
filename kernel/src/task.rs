@@ -541,3 +541,14 @@ pub fn exit_current(code: i64) -> ! {
     }
     unreachable!("exited task should never be resumed");
 }
+
+pub fn idle_wait() {
+    let saved_daif = cpu::disable_irq_save();
+    let has_work = !SCHEDULER.lock().ready_queue.is_empty();
+    if !has_work {
+        record_idle_wfi();
+        cpu::wait_for_interrupt();
+    }
+    cpu::restore_daif(saved_daif);
+    schedule();
+}

@@ -119,12 +119,9 @@ extern "C" fn secondary_rust_entry(info: *const SecondaryBootInfo) -> ! {
     crate::task::init_secondary(cpu_id);
     PER_CPU[cpu_id].online.store(true, Ordering::Release);
 
-    // 3. 开启中断并进入低功耗 WFI 休眠，等待时钟或核间中断
     cpu::enable_irq();
     loop {
-        crate::task::record_idle_wfi();
-        cpu::wait_for_interrupt();
-        crate::task::schedule();
+        crate::task::idle_wait();
     }
 }
 
