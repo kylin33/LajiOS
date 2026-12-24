@@ -263,6 +263,10 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
             "Frame reclamation check (before={}, after={})",
             base_frames, end_frames
         ));
+
+        let out = qemu.run_cmd("vm_test", Duration::from_secs(15))?;
+        assert_contains("vm-test", &out, "ALL VM CHECKS PASSED!")?;
+        pass("Virtual memory: demand paging, VMA split, W^X, mprotect/munmap (vm_test)");
     }
 
     // =========================================================================

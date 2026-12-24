@@ -30,6 +30,7 @@ const DISK_FILES: &[(&str, &str)] = &[
     ("cp", "cp"),
     ("rm", "rm"),
     ("smp_test", "smp_test"),
+    ("vm_test", "vm_test"),
 
 ];
 

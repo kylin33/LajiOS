@@ -10,8 +10,8 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use lajios_abi::{
-    CONSOLE_HANDLE, INHERIT_HANDLE, IPC_HANDLE, Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError,
-    SyscallId,
+    CONSOLE_HANDLE, INHERIT_HANDLE, IPC_HANDLE, ProtFlags, Rights, STDIN_HANDLE, STDOUT_HANDLE,
+    SysError, SyscallId,
 };
 use lajios_abi::decode_result;
 
@@ -301,6 +301,37 @@ pub fn mmap(len: usize) -> Result<*mut u8, SysError> {
         );
     }
     decode_result(raw).map(|va| va as *mut u8)
+}
+
+/// 解除用户态匿名映射区间（addr 必须 4 KiB 对齐）
+pub fn munmap(addr: *mut u8, len: usize) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Munmap as u64,
+            inlateout("x0") addr as u64 => raw,
+            in("x1") len as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
+}
+
+/// 修改用户态虚拟内存区间保护权限（addr 必须 4 KiB 对齐，强制 W^X）
+pub fn mprotect(addr: *mut u8, len: usize, prot: ProtFlags) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Mprotect as u64,
+            inlateout("x0") addr as u64 => raw,
+            in("x1") len as u64,
+            in("x2") prot.bits() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
 }
 
 /// 删除指定路径的文件（支持 tmpfs 与 /disk/）

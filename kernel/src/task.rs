@@ -275,19 +275,47 @@ pub fn current_handles() -> Option<Arc<SpinLock<HandleTable>>> {
         .map(|u| Arc::clone(&u.handles))
 }
 
-pub fn is_valid_user_range(ptr: usize, len: usize) -> bool {
-    let Some(end) = ptr.checked_add(len) else {
-        return false;
-    };
+/// 校验用户态缓冲区权限并按需映射 lazy 页
+pub fn ensure_user_range(ptr: usize, len: usize, need_write: bool) -> bool {
     let c = cur_cpu();
-    let sched = SCHEDULER.lock();
-    let Some(user) = sched.currents[c].as_ref().and_then(|t| t.user.as_ref()) else {
+    let mut sched = SCHEDULER.lock();
+    let Some(user) = sched.currents[c].as_mut().and_then(|t| t.user.as_mut()) else {
         return false;
     };
-    user.space
-        .user_ranges()
-        .iter()
-        .any(|&(start, stop)| ptr >= start && end <= stop)
+    user.space.ensure_user_range(ptr, len, need_write)
+}
+
+pub fn munmap_current(addr: usize, len: usize) -> Result<(), lajios_abi::SysError> {
+    let c = cur_cpu();
+    let mut sched = SCHEDULER.lock();
+    let user = sched.currents[c]
+        .as_mut()
+        .and_then(|t| t.user.as_mut())
+        .ok_or(lajios_abi::SysError::PermissionDenied)?;
+    user.space.munmap(addr, len)
+}
+
+pub fn mprotect_current(
+    addr: usize,
+    len: usize,
+    prot: lajios_abi::ProtFlags,
+) -> Result<(), lajios_abi::SysError> {
+    let c = cur_cpu();
+    let mut sched = SCHEDULER.lock();
+    let user = sched.currents[c]
+        .as_mut()
+        .and_then(|t| t.user.as_mut())
+        .ok_or(lajios_abi::SysError::PermissionDenied)?;
+    user.space.mprotect(addr, len, prot)
+}
+
+pub fn handle_user_page_fault(far: usize, is_write: bool, is_exec: bool) -> bool {
+    let c = cur_cpu();
+    let mut sched = SCHEDULER.lock();
+    let Some(user) = sched.currents[c].as_mut().and_then(|t| t.user.as_mut()) else {
+        return false;
+    };
+    user.space.handle_page_fault(far, is_write, is_exec)
 }
 
 pub fn mmap_current(pages: usize) -> Result<usize, lajios_abi::SysError> {

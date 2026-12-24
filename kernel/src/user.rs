@@ -5,7 +5,7 @@ use hal_aarch64::mmu::{FLAGS_USER_CODE, FLAGS_USER_DATA, PAGE_SIZE, VirtAddr};
 use hal_aarch64::timer;
 use hal_aarch64::trap::TrapFrame;
 use lajios_abi::{
-    INHERIT_HANDLE, IPC_HANDLE, Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError, SyscallId,
+    INHERIT_HANDLE, IPC_HANDLE, Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError, SyscallId, ProtFlags,
     encode_result,
 };
 
@@ -174,8 +174,12 @@ pub fn spawn_ipc_demo() {
     let _ = spawn_from_disk("ipc-client", &[], None, None, Some(ep_client));
 }
 
-fn is_valid_user_range(ptr: usize, len: usize) -> bool {
-    task::is_valid_user_range(ptr, len)
+fn check_user_read(ptr: usize, len: usize) -> bool {
+    task::ensure_user_range(ptr, len, false)
+}
+
+fn check_user_write(ptr: usize, len: usize) -> bool {
+    task::ensure_user_range(ptr, len, true)
 }
 
 pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
@@ -189,7 +193,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     let handle = frame.regs[0] as u32;
                     let ptr = frame.regs[1] as usize;
                     let len = frame.regs[2] as usize;
-                    if !is_valid_user_range(ptr, len) {
+                    if !check_user_read(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else {
                         let obj = task::current_handles()
@@ -217,7 +221,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     let handle = frame.regs[0] as u32;
                     let ptr = frame.regs[1] as usize;
                     let len = frame.regs[2] as usize;
-                    if !is_valid_user_range(ptr, len) {
+                    if !check_user_write(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else {
                         let obj = task::current_handles()
@@ -237,7 +241,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     let rights = Rights::from_bits(frame.regs[2] as u32);
                     let create = frame.regs[3] != 0;
 
-                    if !is_valid_user_range(ptr, len) {
+                    if !check_user_read(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else if create && !rights.contains(Rights::WRITE) {
                         Err(SysError::PermissionDenied)
@@ -268,8 +272,8 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     let stdin_h = frame.regs[4] as u32;
                     let stdout_h = frame.regs[5] as u32;
 
-                    if !is_valid_user_range(name_ptr, name_len)
-                        || (args_len > 0 && !is_valid_user_range(args_ptr, args_len))
+                    if !check_user_read(name_ptr, name_len)
+                        || (args_len > 0 && !check_user_read(args_ptr, args_len))
                     {
                         Err(SysError::InvalidPointer)
                     } else {
@@ -307,7 +311,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                 }
                 Ok(SyscallId::CreateChannel) => {
                     let out_ptr = frame.regs[0] as usize;
-                    if !is_valid_user_range(out_ptr, core::mem::size_of::<[u32; 2]>()) || (out_ptr & 3) != 0 {
+                    if !check_user_write(out_ptr, core::mem::size_of::<[u32; 2]>()) || (out_ptr & 3) != 0 {
                         Err(SysError::InvalidPointer)
                     } else {
                         match task::current_handles() {
@@ -326,11 +330,35 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         }
                     }
                 }
+                Ok(SyscallId::Mmap) => {
+                    let len = frame.regs[0] as usize;
+                    if len == 0 {
+                        Err(SysError::InvalidArg)
+                    } else {
+                        let pages = len.div_ceil(PAGE_SIZE);
+                        if pages > 1024 {
+                            Err(SysError::OutOfMemory)
+                        } else {
+                            task::mmap_current(pages)
+                        }
+                    }
+                }
+                Ok(SyscallId::Munmap) => {
+                    let addr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    task::munmap_current(addr, len).map(|()| 0)
+                }
+                Ok(SyscallId::Mprotect) => {
+                    let addr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    let prot = ProtFlags::from_bits(frame.regs[2] as u32);
+                    task::mprotect_current(addr, len, prot).map(|()| 0)
+                }
                 Ok(SyscallId::Wait) => {
                     let pid = frame.regs[0];
                     let status_ptr = frame.regs[1] as usize;
                     if status_ptr != 0
-                        && (!is_valid_user_range(status_ptr, core::mem::size_of::<i64>())
+                        && (!check_user_write(status_ptr, core::mem::size_of::<i64>())
                             || (status_ptr & 7) != 0)
                     {
                         Err(SysError::InvalidPointer)
@@ -345,23 +373,10 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         })
                     }
                 }
-                Ok(SyscallId::Mmap) => {
-                    let len = frame.regs[0] as usize;
-                    if len == 0 {
-                        Err(SysError::InvalidArg)
-                    } else {
-                        let pages = len.div_ceil(PAGE_SIZE);
-                        if pages > 1024 {
-                            Err(SysError::OutOfMemory)
-                        } else {
-                            task::mmap_current(pages)
-                        }
-                    }
-                }
                 Ok(SyscallId::Remove) => {
                     let ptr = frame.regs[0] as usize;
                     let len = frame.regs[1] as usize;
-                    if !is_valid_user_range(ptr, len) {
+                    if !check_user_read(ptr, len) {
                         Err(SysError::InvalidPointer)
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
@@ -374,6 +389,25 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                 Err(err) => Err(err),
             };
             frame.regs[0] = encode_result(res);
+        }
+        0x20 | 0x24 => {
+            let dfsc = esr & 0x3F;
+            let is_translation_fault = (0x04..=0x07).contains(&dfsc);
+            let is_exec = ec == 0x20;
+            let is_write = !is_exec && ((esr >> 6) & 1) != 0;
+
+            if is_translation_fault && task::handle_user_page_fault(far as usize, is_write, is_exec) {
+                return;
+            }
+
+            kprintln!(
+                "[USER FAULT] Killed process '{}'! EC={:#x}, ELR={:#x}, FAR={:#x}",
+                task::current_name(),
+                ec,
+                frame.elr,
+                far
+            );
+            task::exit_current(-1);
         }
         _ => {
             kprintln!(

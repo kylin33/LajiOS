@@ -25,6 +25,8 @@ pub enum SyscallId {
     CreateChannel = 10,
     Remove = 11,
     GetCpu = 12,
+    Munmap = 13,
+    Mprotect = 14,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -44,6 +46,8 @@ impl TryFrom<u64> for SyscallId {
             10 => Ok(Self::CreateChannel),
             11 => Ok(Self::Remove),
             12 => Ok(Self::GetCpu),
+            13 => Ok(Self::Munmap),
+            14 => Ok(Self::Mprotect),
             _ => Err(SysError::InvalidSyscall),
         }
     }
@@ -74,6 +78,38 @@ impl Rights {
 }
 
 impl BitOr for Rights {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+/// 虚拟内存页保护权限（用于 mprotect 与 VMA）
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ProtFlags(u32);
+
+impl ProtFlags {
+    pub const NONE: Self = Self(0);
+    pub const READ: Self = Self(1 << 0);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const EXEC: Self = Self(1 << 2);
+
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits & (Self::READ.0 | Self::WRITE.0 | Self::EXEC.0))
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl BitOr for ProtFlags {
     type Output = Self;
 
     fn bitor(self, rhs: Self) -> Self::Output {

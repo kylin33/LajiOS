@@ -53,6 +53,8 @@ pub const FLAGS_USER_CODE: u64 =
 pub const FLAGS_USER_DATA: u64 = PTE_VALID
     | PTE_TABLE_OR_PAGE | PTE_ATTR_NORMAL | PTE_AP_RW_ALL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN;
 pub const FLAGS_USER_RODATA: u64 = FLAGS_USER_CODE | PTE_UXN;
+pub const FLAGS_USER_NONE: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE | PTE_ATTR_NORMAL | PTE_AP_RO_EL1 | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN;
 
 #[derive(Copy, Clone)]
 #[repr(transparent)]
@@ -103,6 +105,44 @@ pub fn map_4k(
     unsafe {
         (*table).entries[l3_idx] = PageTableEntry::new_page(pa, flags);
     }
+}
+
+/// 解除单个 4 KiB 页的映射；若原先有效则返回其物理页帧地址
+pub fn unmap_4k(root: &mut PageTable, va: VirtAddr) -> Option<PhysAddr> {
+    let mut table = root as *mut PageTable;
+    for level in 0..3 {
+        let idx = va.table_index(level);
+        let next_pa = unsafe { (*table).entries[idx].next_table()? };
+        table = next_pa.as_usize() as *mut PageTable;
+    }
+    let l3_idx = va.table_index(3);
+    let entry = unsafe { &mut (*table).entries[l3_idx] };
+    if (entry.0 & PTE_VALID) == 0 {
+        return None;
+    }
+    let pa = PhysAddr::new((entry.0 & 0x0000_FFFF_FFFF_F000) as usize);
+    entry.0 = 0;
+    Some(pa)
+}
+
+/// 更新已映射 4 KiB 页的权限位；若尚未映射返回 false
+pub fn update_flags_4k(root: &mut PageTable, va: VirtAddr, new_flags: u64) -> bool {
+    let mut table = root as *mut PageTable;
+    for level in 0..3 {
+        let idx = va.table_index(level);
+        let Some(next_pa) = (unsafe { (*table).entries[idx].next_table() }) else {
+            return false;
+        };
+        table = next_pa.as_usize() as *mut PageTable;
+    }
+    let l3_idx = va.table_index(3);
+    let entry = unsafe { &mut (*table).entries[l3_idx] };
+    if (entry.0 & PTE_VALID) == 0 {
+        return false;
+    }
+    let pa = PhysAddr::new((entry.0 & 0x0000_FFFF_FFFF_F000) as usize);
+    *entry = PageTableEntry::new_page(pa, new_flags);
+    true
 }
 
 pub fn identity_map_range(
