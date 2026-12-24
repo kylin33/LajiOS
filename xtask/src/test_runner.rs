@@ -205,8 +205,8 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
         let mut qemu = QemuSession::spawn(root, kernel_elf, test_disk, 4)?;
         let boot_log = qemu.expect(PROMPT, Duration::from_secs(20))?;
         assert_contains("boot-smp", &boot_log, "4 CPU core(s) online")?;
-        assert_contains("boot-fs", &boot_log, "Mounted LajiFS v2 (rw)")?;
-        pass("Boot 4 cores + LajiFS v2 mount + PID 1 init -> EL0 shell");
+        assert_contains("boot-fs", &boot_log, "Mounted LajiFS v3")?;
+        pass("Boot 4 cores + LajiFS v3 mount + PID 1 init -> EL0 shell");
 
         let mem_before = qemu.run_cmd("mem", Duration::from_secs(5))?;
         let base_frames = parse_frames_in_use(&mem_before)?;
@@ -241,14 +241,14 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
         assert_contains("crash-respawn", &out, "Respawning...")?;
         pass("EL0 fault isolation & PID 1 shell respawn (crash)");
 
-        // 5. LajiFS v2 写入与文件复制（供 Phase 2 跨重启校验）
+        // 5. LajiFS v3 写入与文件复制（供 Phase 2 跨重启校验）
         let out = qemu.run_cmd(
             "echo persist_magic_2026 | tee /disk/persist.txt",
             Duration::from_secs(10),
         )?;
         assert_contains("disk-tee", &out, "persist_magic_2026")?;
         let _ = qemu.run_cmd("cp /etc/motd /disk/motd_cp.txt", Duration::from_secs(10))?;
-        pass("LajiFS v2 file create/write/copy (tee + cp)");
+        pass("LajiFS v3 file create/write/copy (tee + cp)");
 
         // 6. 物理页帧回收校验（验证多进程运行与崩溃重启后无页帧泄漏）
         let mem_after = qemu.run_cmd("mem", Duration::from_secs(5))?;

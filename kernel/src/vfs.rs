@@ -20,6 +20,12 @@ pub trait VfsNode: Send + Sync {
     fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError>;
     fn write_at(&self, offset: usize, data: &[u8]) -> Result<usize, SysError>;
     fn size(&self) -> usize;
+    fn truncate(&self, _new_size: usize) -> Result<(), SysError> {
+        Err(SysError::NotSupported)
+    }
+    fn sync(&self) -> Result<(), SysError> {
+        Ok(())
+    }
 }
 
 /// /dev/console 字符设备节点
@@ -93,6 +99,11 @@ impl VfsNode for TmpFile {
 
     fn size(&self) -> usize {
         self.data.lock().len()
+    }
+
+    fn truncate(&self, new_size: usize) -> Result<(), SysError> {
+        self.data.lock().resize(new_size, 0);
+        Ok(())
     }
 }
 
@@ -238,4 +249,15 @@ pub fn list_files() -> Vec<(String, usize)> {
         out.push((alloc::format!("/disk/{}", name), size));
     }
     out
+}
+
+pub fn mkdir(path: &str) -> Result<(), SysError> {
+    if let Some(disk_rel) = path.strip_prefix("/disk/") {
+        return crate::fs::mkdir(disk_rel);
+    }
+    Err(SysError::NotSupported)
+}
+
+pub fn sync() -> Result<(), SysError> {
+    crate::fs::sync()
 }

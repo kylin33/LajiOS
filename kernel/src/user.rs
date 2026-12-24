@@ -386,6 +386,32 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                         }
                     }
                 }
+                Ok(SyscallId::Mkdir) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    if !check_user_read(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(path) => vfs::mkdir(path).map(|()| 0),
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
+                Ok(SyscallId::Truncate) => {
+                    let handle = frame.regs[0] as u32;
+                    let new_size = frame.regs[1] as usize;
+                    let obj = task::current_handles()
+                        .ok_or(SysError::InvalidHandle)
+                        .and_then(|t| t.lock().get(handle, Rights::WRITE));
+                    match obj {
+                        Ok(KernelObject::File(file)) => file.truncate(new_size).map(|()| 0),
+                        Ok(KernelObject::Channel(_)) => Err(SysError::NotSupported),
+                        Err(e) => Err(e),
+                    }
+                }
+                Ok(SyscallId::Sync) => vfs::sync().map(|()| 0),
                 Err(err) => Err(err),
             };
             frame.regs[0] = encode_result(res);

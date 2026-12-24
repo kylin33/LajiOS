@@ -150,6 +150,20 @@ impl File {
     pub fn write(&self, data: &[u8]) -> Result<usize, SysError> {
         write_handle(self.handle, data)
     }
+
+    pub fn truncate(&self, new_size: usize) -> Result<(), SysError> {
+        let raw: u64;
+        unsafe {
+            asm!(
+                "svc #0",
+                in("x8") SyscallId::Truncate as u64,
+                inlateout("x0") self.handle as u64 => raw,
+                in("x1") new_size as u64,
+                options(nostack)
+            );
+        }
+        decode_result(raw).map(|_| ())
+    }
 }
 
 impl Drop for File {
@@ -360,4 +374,31 @@ pub fn get_cpu() -> usize {
         );
     }
     raw as usize
+}
+
+pub fn mkdir(path: &str) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Mkdir as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
+}
+
+pub fn sync() -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Sync as u64,
+            lateout("x0") raw,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
 }

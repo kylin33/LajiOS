@@ -27,6 +27,9 @@ pub enum SyscallId {
     GetCpu = 12,
     Munmap = 13,
     Mprotect = 14,
+    Mkdir = 15,
+    Truncate = 16,
+    Sync = 17,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -48,6 +51,9 @@ impl TryFrom<u64> for SyscallId {
             12 => Ok(Self::GetCpu),
             13 => Ok(Self::Munmap),
             14 => Ok(Self::Mprotect),
+            15 => Ok(Self::Mkdir),
+            16 => Ok(Self::Truncate),
+            17 => Ok(Self::Sync),
             _ => Err(SysError::InvalidSyscall),
         }
     }
@@ -132,6 +138,10 @@ pub enum SysError {
     PeerClosed = -9,
     InvalidArg = -10,
     NoSpace = -11,
+    AlreadyExists = -12,
+    NotDir = -13,
+    IsDir = -14,
+    NotEmpty = -15,
 }
 
 impl SysError {
@@ -152,6 +162,10 @@ impl SysError {
             -9 => Some(Self::PeerClosed),
             -10 => Some(Self::InvalidArg),
             -11 => Some(Self::NoSpace),
+            -12 => Some(Self::AlreadyExists),
+            -13 => Some(Self::NotDir),
+            -14 => Some(Self::IsDir),
+            -15 => Some(Self::NotEmpty),
             _ => None,
         }
     }

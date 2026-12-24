@@ -1,5 +1,6 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal_aarch64::sync::SpinLock;
 use lajios_abi::{Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError};
@@ -11,6 +12,7 @@ use crate::ipc::ChannelEndpoint;
 pub struct OpenFile {
     node: Arc<dyn VfsNode>,
     offset: SpinLock<usize>,
+    dirty: AtomicBool,
 }
 
 impl OpenFile {
@@ -18,6 +20,7 @@ impl OpenFile {
         Self {
             node,
             offset: SpinLock::new(0),
+            dirty: AtomicBool::new(false),
         }
     }
 
@@ -32,7 +35,26 @@ impl OpenFile {
         let mut off = self.offset.lock();
         let n = self.node.write_at(*off, data)?;
         *off += n;
+        self.dirty.store(true, Ordering::Relaxed);
         Ok(n)
+    }
+
+    pub fn truncate(&self, new_size: usize) -> Result<(), SysError> {
+        self.node.truncate(new_size)?;
+        let mut off = self.offset.lock();
+        if *off > new_size {
+            *off = new_size;
+        }
+        self.dirty.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if self.dirty.load(Ordering::Relaxed) {
+            let _ = self.node.sync();
+        }
     }
 }
 
