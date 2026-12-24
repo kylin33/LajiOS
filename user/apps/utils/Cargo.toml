@@ -32,6 +32,14 @@ name = "rm"
 path = "src/bin/rm.rs"
 
 [[bin]]
+name = "mkdir"
+path = "src/bin/mkdir.rs"
+
+[[bin]]
+name = "sync"
+path = "src/bin/sync.rs"
+
+[[bin]]
 name = "smp_test"
 path = "src/bin/smp_test.rs"
 

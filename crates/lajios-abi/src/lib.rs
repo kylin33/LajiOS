@@ -30,6 +30,10 @@ pub enum SyscallId {
     Mkdir = 15,
     Truncate = 16,
     Sync = 17,
+    Stat = 18,
+    ReadDir = 19,
+    GetCwd = 20,
+    ChDir = 21,
 }
 
 impl TryFrom<u64> for SyscallId {
@@ -54,6 +58,10 @@ impl TryFrom<u64> for SyscallId {
             15 => Ok(Self::Mkdir),
             16 => Ok(Self::Truncate),
             17 => Ok(Self::Sync),
+            18 => Ok(Self::Stat),
+            19 => Ok(Self::ReadDir),
+            20 => Ok(Self::GetCwd),
+            21 => Ok(Self::ChDir),
             _ => Err(SysError::InvalidSyscall),
         }
     }
@@ -187,5 +195,40 @@ pub const fn decode_result(raw: u64) -> Result<usize, SysError> {
         }
     } else {
         Ok(raw as usize)
+    }
+}
+
+/// 文件/目录元信息（由 SYS_STAT 写入用户态缓冲区）
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct StatInfo {
+    pub is_dir: u32,
+    pub _pad: u32,
+    pub size: u64,
+}
+
+/// 目录项结构（64 字节固定大小，由 SYS_READDIR 批量写入用户态数组）
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct DirEntryInfo {
+    pub is_dir: u32,
+    pub size: u32,
+    pub name_len: u32,
+    pub name: [u8; 52],
+}
+
+impl DirEntryInfo {
+    pub const fn empty() -> Self {
+        Self {
+            is_dir: 0,
+            size: 0,
+            name_len: 0,
+            name: [0; 52],
+        }
+    }
+
+    pub fn name_str(&self) -> &str {
+        let len = (self.name_len as usize).min(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("")
     }
 }

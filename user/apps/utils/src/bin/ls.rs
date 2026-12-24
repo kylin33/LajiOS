@@ -1,32 +1,32 @@
 #![no_std]
 #![no_main]
 
-use liblaji::{File, Rights, STDOUT_HANDLE, entry, uprintln, write_handle};
+extern crate alloc;
+
+use alloc::vec;
+use liblaji::{DirEntryInfo, args, entry, read_dir, uprintln};
 
 entry!(main);
 
 fn main() -> i32 {
-    let file = match File::open("/sys/files", Rights::READ, false) {
-        Ok(f) => f,
-        Err(e) => {
-            uprintln!("ls: cannot open /sys/files: {:?}", e);
-            return -1;
-        }
-    };
+    let arg = args().trim();
+    let target = if arg.is_empty() { "." } else { arg };
 
-    let mut buf = [0u8; 256];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => return 0,
-            Ok(n) => {
-                if write_handle(STDOUT_HANDLE, &buf[..n]).is_err() {
-                    return -1;
+    let mut entries = vec![DirEntryInfo::empty(); 64];
+    match read_dir(target, &mut entries) {
+        Ok(n) => {
+            for ent in &entries[..n] {
+                if ent.is_dir != 0 {
+                    uprintln!("{}/", ent.name_str());
+                } else {
+                    uprintln!("{} ({} bytes)", ent.name_str(), ent.size);
                 }
             }
-            Err(e) => {
-                uprintln!("ls: read error: {:?}", e);
-                return -1;
-            }
+            0
+        }
+        Err(e) => {
+            uprintln!("ls: cannot read '{}': {:?}", target, e);
+            -1
         }
     }
 }

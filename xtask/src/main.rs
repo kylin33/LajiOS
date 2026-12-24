@@ -29,6 +29,8 @@ const DISK_FILES: &[(&str, &str)] = &[
     ("tee", "tee"),
     ("cp", "cp"),
     ("rm", "rm"),
+    ("mkdir", "mkdir"),
+    ("sync", "sync"),
     ("smp_test", "smp_test"),
     ("vm_test", "vm_test"),
 

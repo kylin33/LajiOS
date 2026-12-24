@@ -250,6 +250,25 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
         let _ = qemu.run_cmd("cp /etc/motd /disk/motd_cp.txt", Duration::from_secs(10))?;
         pass("LajiFS v3 file create/write/copy (tee + cp)");
 
+        // 6. M6.3：多级目录、cd/pwd/ls、重定向 (> / <) 与三级管道
+        let _ = qemu.run_cmd("mkdir /disk/home", Duration::from_secs(10))?;
+        let _ = qemu.run_cmd("echo hello > /disk/home/input", Duration::from_secs(10))?;
+        let _ = qemu.run_cmd(
+            "cat /disk/home/input | upper > /disk/home/result",
+            Duration::from_secs(10),
+        )?;
+        let _ = qemu.run_cmd("cd /disk/home", Duration::from_secs(5))?;
+        let pwd_out = qemu.run_cmd("pwd", Duration::from_secs(5))?;
+        assert_contains("m63-pwd", &pwd_out, "/disk/home")?;
+        let ls_out = qemu.run_cmd("ls", Duration::from_secs(10))?;
+        assert_contains("m63-ls-in", &ls_out, "input")?;
+        assert_contains("m63-ls-res", &ls_out, "result")?;
+        let pipe3 = qemu.run_cmd("cat < input | cat | upper", Duration::from_secs(10))?;
+        assert_contains("m63-pipe3", &pipe3, "HELLO")?;
+        let _ = qemu.run_cmd("cd /", Duration::from_secs(5))?;
+        let _ = qemu.run_cmd("sync", Duration::from_secs(5))?;
+        pass("Hierarchical dir, cd/pwd/ls, redirection (< / >) & 3-stage pipeline");
+
         // 6. 物理页帧回收校验（验证多进程运行与崩溃重启后无页帧泄漏）
         let mem_after = qemu.run_cmd("mem", Duration::from_secs(5))?;
         let end_frames = parse_frames_in_use(&mem_after)?;
@@ -285,6 +304,11 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
 
         let _ = qemu.run_cmd("rm /disk/persist.txt /disk/motd_cp.txt", Duration::from_secs(5))?;
         pass("Reboot read-back & file removal (cat + rm)");
+
+        let out = qemu.run_cmd("cat /disk/home/result", Duration::from_secs(5))?;
+        assert_contains("m63-persist", &out, "HELLO")?;
+        let _ = qemu.run_cmd("rm /disk/home/input /disk/home/result", Duration::from_secs(5))?;
+        let _ = qemu.run_cmd("rm /disk/home", Duration::from_secs(5))?;
     }
 
     // =========================================================================

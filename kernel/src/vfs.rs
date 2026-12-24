@@ -261,3 +261,105 @@ pub fn mkdir(path: &str) -> Result<(), SysError> {
 pub fn sync() -> Result<(), SysError> {
     crate::fs::sync()
 }
+
+/// 将相对/绝对路径结合 cwd 规范化为标准绝对路径（处理 '.'、'..' 与多余 '/'）
+pub fn resolve_path(cwd: &str, raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !raw.starts_with('/') {
+        for seg in cwd.split('/').filter(|s| !s.is_empty()) {
+            parts.push(seg);
+        }
+    }
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        let mut out = String::new();
+        for p in parts {
+            out.push('/');
+            out.push_str(p);
+        }
+        out
+    }
+}
+
+/// 查询路径元信息，返回 (is_dir, size)
+pub fn stat(path: &str) -> Result<(bool, usize), SysError> {
+    match path {
+        "/" | "/etc" | "/sys" | "/dev" => Ok((true, 0)),
+        "/disk" => crate::fs::stat(""),
+        "/dev/console" | "/sys/ipi" => Ok((false, 0)),
+        "/sys/cpu" | "/sys/files" | "/sys/mem" => Ok((false, 0)),
+        _ => {
+            if let Some(disk_rel) = path.strip_prefix("/disk/") {
+                return crate::fs::stat(disk_rel);
+            }
+            if let Some(f) = TMPFS.lock().get(path) {
+                return Ok((false, f.size()));
+            }
+            Err(SysError::NotFound)
+        }
+    }
+}
+
+/// 读取指定目录的直接子项，返回 (name, is_dir, size)
+pub fn read_dir(path: &str) -> Result<Vec<(String, bool, usize)>, SysError> {
+    if path == "/disk" {
+        return crate::fs::list_dir("");
+    }
+    if let Some(disk_rel) = path.strip_prefix("/disk/") {
+        return crate::fs::list_dir(disk_rel);
+    }
+
+    match path {
+        "/" => {
+            let mut out = alloc::vec![
+                ("dev".to_string(), true, 0),
+                ("disk".to_string(), true, 0),
+                ("etc".to_string(), true, 0),
+                ("sys".to_string(), true, 0),
+            ];
+            for (k, v) in TMPFS.lock().iter() {
+                if let Some(rest) = k.strip_prefix('/') {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        out.push((rest.to_string(), false, v.size()));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "/dev" => Ok(alloc::vec![("console".to_string(), false, 0)]),
+        "/sys" => Ok(alloc::vec![
+            ("cpu".to_string(), false, 0),
+            ("files".to_string(), false, 0),
+            ("ipi".to_string(), false, 0),
+            ("mem".to_string(), false, 0),
+        ]),
+        "/etc" => {
+            let mut out = Vec::new();
+            for (k, v) in TMPFS.lock().iter() {
+                if let Some(rest) = k.strip_prefix("/etc/") {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        out.push((rest.to_string(), false, v.size()));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        _ => {
+            if TMPFS.lock().contains_key(path) {
+                Err(SysError::NotDir)
+            } else {
+                Err(SysError::NotFound)
+            }
+        }
+    }
+}

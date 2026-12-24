@@ -88,6 +88,7 @@ pub struct UserProcessState {
     pub space: AddressSpace,
     pub handles: Arc<SpinLock<HandleTable>>,
     pub launch: UserLaunchInfo,
+    pub cwd: String,
 }
 
 struct Task {
@@ -233,15 +234,17 @@ pub fn spawn_user(
     space: AddressSpace,
     handles: HandleTable,
     launch: UserLaunchInfo,
+    cwd: String,
 ) -> u64 {
     let entry_va = launch.entry_va;
     let state = UserProcessState {
         space,
         handles: Arc::new(SpinLock::new(handles)),
         launch,
+        cwd,
     };
     let id = spawn_internal(name, crate::user::user_task_entry, entry_va, Some(state));
-    kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
+    // kprintln!("[PROC] Spawned EL0 process #{} ({}) at {:#x}", id, name, entry_va);
     id
 }
 
@@ -579,4 +582,24 @@ pub fn idle_wait() {
     }
     cpu::restore_daif(saved_daif);
     schedule();
+}
+
+pub fn current_cwd() -> String {
+    let c = cur_cpu();
+    SCHEDULER.lock().currents[c]
+        .as_ref()
+        .and_then(|t| t.user.as_ref())
+        .map(|u| u.cwd.clone())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+pub fn set_current_cwd(new_cwd: String) -> Result<(), lajios_abi::SysError> {
+    let c = cur_cpu();
+    let mut sched = SCHEDULER.lock();
+    let user = sched.currents[c]
+        .as_mut()
+        .and_then(|t| t.user.as_mut())
+        .ok_or(lajios_abi::SysError::PermissionDenied)?;
+    user.cwd = new_cwd;
+    Ok(())
 }

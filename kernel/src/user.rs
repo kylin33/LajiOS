@@ -6,6 +6,7 @@ use hal_aarch64::timer;
 use hal_aarch64::trap::TrapFrame;
 use lajios_abi::{
     INHERIT_HANDLE, IPC_HANDLE, Rights, STDIN_HANDLE, STDOUT_HANDLE, SysError, SyscallId, ProtFlags,
+    DirEntryInfo, StatInfo,
     encode_result,
 };
 
@@ -128,7 +129,8 @@ fn spawn_from_disk(
         args_ptr,
         args_len,
     };
-    Ok(task::spawn_user(name, space, handles, launch))
+    let cwd = task::current_cwd();
+    Ok(task::spawn_user(name, space, handles, launch, cwd))
 }
 
 pub fn exec(name: &str) -> Result<u64, SysError> {
@@ -164,7 +166,8 @@ pub fn spawn_fault_demo() {
         args_ptr,
         args_len,
     };
-    task::spawn_user("fault-demo", space, HandleTable::new_with_console(), launch);
+    let cwd = task::current_cwd();
+    task::spawn_user("fault-demo", space, HandleTable::new_with_console(), launch, cwd);
 }
 
 #[allow(dead_code)]
@@ -248,7 +251,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match core::str::from_utf8(slice) {
-                            Ok(path) => vfs::open(path, create).and_then(|node| {
+                            Ok(path) => vfs::open(&vfs::resolve_path(&task::current_cwd(), path), create).and_then(|node| {
                                 let table = task::current_handles().ok_or(SysError::InvalidHandle)?;
                                 let obj = KernelObject::File(Arc::new(OpenFile::new(node)));
                                 Ok(table.lock().insert(obj, rights) as usize)
@@ -381,7 +384,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match core::str::from_utf8(slice) {
-                            Ok(path) => vfs::remove(path).map(|()| 0),
+                            Ok(path) => vfs::remove(&vfs::resolve_path(&task::current_cwd(), path)).map(|()| 0),
                             Err(_) => Err(SysError::InvalidUtf8),
                         }
                     }
@@ -394,7 +397,7 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     } else {
                         let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
                         match core::str::from_utf8(slice) {
-                            Ok(path) => vfs::mkdir(path).map(|()| 0),
+                            Ok(path) => vfs::mkdir(&vfs::resolve_path(&task::current_cwd(), path)).map(|()| 0),
                             Err(_) => Err(SysError::InvalidUtf8),
                         }
                     }
@@ -412,6 +415,111 @@ pub fn handle_el0_sync(frame: &mut TrapFrame, esr: u64, far: u64) {
                     }
                 }
                 Ok(SyscallId::Sync) => vfs::sync().map(|()| 0),
+                Ok(SyscallId::Stat) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    let out_ptr = frame.regs[2] as usize;
+                    if !check_user_read(ptr, len)
+                        || !check_user_write(out_ptr, core::mem::size_of::<StatInfo>())
+                        || (out_ptr & 7) != 0
+                    {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(raw) => {
+                                let full = vfs::resolve_path(&task::current_cwd(), raw);
+                                vfs::stat(&full).map(|(is_dir, size)| {
+                                    let info = StatInfo {
+                                        is_dir: if is_dir { 1 } else { 0 },
+                                        _pad: 0,
+                                        size: size as u64,
+                                    };
+                                    unsafe { (out_ptr as *mut StatInfo).write(info) };
+                                    0
+                                })
+                            }
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
+                Ok(SyscallId::ReadDir) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    let buf_ptr = frame.regs[2] as usize;
+                    let max_entries = frame.regs[3] as usize;
+                    let byte_len = max_entries
+                        .checked_mul(core::mem::size_of::<DirEntryInfo>())
+                        .unwrap_or(usize::MAX);
+                    if !check_user_read(ptr, len)
+                        || (max_entries > 0 && (!check_user_write(buf_ptr, byte_len) || (buf_ptr & 3) != 0))
+                    {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(raw) => {
+                                let full = vfs::resolve_path(&task::current_cwd(), raw);
+                                vfs::read_dir(&full).map(|entries| {
+                                    let count = entries.len().min(max_entries);
+                                    let out = unsafe {
+                                        core::slice::from_raw_parts_mut(buf_ptr as *mut DirEntryInfo, count)
+                                    };
+                                    for (slot, (name, is_dir, size)) in out.iter_mut().zip(entries.into_iter()) {
+                                        let mut ent = DirEntryInfo::empty();
+                                        ent.is_dir = if is_dir { 1 } else { 0 };
+                                        ent.size = size as u32;
+                                        let bytes = name.as_bytes();
+                                        let n = bytes.len().min(ent.name.len());
+                                        ent.name_len = n as u32;
+                                        ent.name[..n].copy_from_slice(&bytes[..n]);
+                                        *slot = ent;
+                                    }
+                                    count
+                                })
+                            }
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
+                Ok(SyscallId::GetCwd) => {
+                    let buf_ptr = frame.regs[0] as usize;
+                    let buf_len = frame.regs[1] as usize;
+                    if !check_user_write(buf_ptr, buf_len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let cwd = task::current_cwd();
+                        let bytes = cwd.as_bytes();
+                        if bytes.len() > buf_len {
+                            Err(SysError::InvalidArg)
+                        } else {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf_ptr as *mut u8, bytes.len());
+                            }
+                            Ok(bytes.len())
+                        }
+                    }
+                }
+                Ok(SyscallId::ChDir) => {
+                    let ptr = frame.regs[0] as usize;
+                    let len = frame.regs[1] as usize;
+                    if !check_user_read(ptr, len) {
+                        Err(SysError::InvalidPointer)
+                    } else {
+                        let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+                        match core::str::from_utf8(slice) {
+                            Ok(raw) => {
+                                let full = vfs::resolve_path(&task::current_cwd(), raw);
+                                match vfs::stat(&full) {
+                                    Ok((true, _)) => task::set_current_cwd(full).map(|()| 0),
+                                    Ok((false, _)) => Err(SysError::NotDir),
+                                    Err(e) => Err(e),
+                                }
+                            }
+                            Err(_) => Err(SysError::InvalidUtf8),
+                        }
+                    }
+                }
                 Err(err) => Err(err),
             };
             frame.regs[0] = encode_result(res);

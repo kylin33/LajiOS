@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use lajios_abi::{
     CONSOLE_HANDLE, INHERIT_HANDLE, IPC_HANDLE, ProtFlags, Rights, STDIN_HANDLE, STDOUT_HANDLE,
-    SysError, SyscallId,
+    SysError, SyscallId, DirEntryInfo, StatInfo,
 };
 use lajios_abi::decode_result;
 
@@ -164,6 +164,8 @@ impl File {
         }
         decode_result(raw).map(|_| ())
     }
+
+    pub const fn raw(&self) -> u32 { self.handle }
 }
 
 impl Drop for File {
@@ -397,6 +399,67 @@ pub fn sync() -> Result<(), SysError> {
             "svc #0",
             in("x8") SyscallId::Sync as u64,
             lateout("x0") raw,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| ())
+}
+
+pub fn stat(path: &str) -> Result<StatInfo, SysError> {
+    let mut info = StatInfo::default();
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::Stat as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
+            in("x2") (&mut info as *mut StatInfo) as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw).map(|_| info)
+}
+
+pub fn read_dir(path: &str, out: &mut [DirEntryInfo]) -> Result<usize, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::ReadDir as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
+            in("x2") out.as_mut_ptr() as u64,
+            in("x3") out.len() as u64,
+            options(nostack)
+        );
+    }
+    decode_result(raw)
+}
+
+pub fn getcwd(buf: &mut [u8]) -> Result<&str, SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::GetCwd as u64,
+            inlateout("x0") buf.as_mut_ptr() as u64 => raw,
+            in("x1") buf.len() as u64,
+            options(nostack)
+        );
+    }
+    let n = decode_result(raw)?;
+    core::str::from_utf8(&buf[..n]).map_err(|_| SysError::InvalidUtf8)
+}
+
+pub fn chdir(path: &str) -> Result<(), SysError> {
+    let raw: u64;
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") SyscallId::ChDir as u64,
+            inlateout("x0") path.as_ptr() as u64 => raw,
+            in("x1") path.len() as u64,
             options(nostack)
         );
     }
