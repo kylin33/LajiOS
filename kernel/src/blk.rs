@@ -1,16 +1,26 @@
-use alloc::vec::Vec;
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use hal_aarch64::sync::SpinLock;
 use lajios_drivers::dtb::{self, QEMU_VIRT_DTB_BASE};
+use lajios_drivers::ramdisk::RamDisk;
 use lajios_drivers::virtio_blk::{BlockDevice, SECTOR_SIZE, VirtioBlk};
 
 use crate::kprintln;
 use crate::mm::frame;
 
-static ROOT_DISK: SpinLock<Option<VirtioBlk>> = SpinLock::new(None);
+include!(concat!(env!("OUT_DIR"), "/ramdisk_embed.rs"));
+
+unsafe extern "C" {
+    static __ramdisk_start: u8;
+    static __ramdisk_end: u8;
+}
+
+static ROOT_DISK: SpinLock<Option<Box<dyn BlockDevice>>> = SpinLock::new(None);
 
 pub fn init() {
+    let mut attached = false;
+
     match dtb::parse(QEMU_VIRT_DTB_BASE) {
         Ok(info) => {
             if let Some((base, size)) = info.memory {
@@ -32,12 +42,31 @@ pub fn init() {
                         sectors,
                         (sectors * SECTOR_SIZE as u64) / 1024
                     );
-                    *ROOT_DISK.lock() = Some(dev);
+                    *ROOT_DISK.lock() = Some(Box::new(dev));
+                    attached = true;
                     break;
                 }
             }
         }
         Err(e) => kprintln!("[DTB] Failed to parse DTB: {}", e),
+    }
+
+    if !attached {
+        let start = &raw const __ramdisk_start as usize;
+        let end = &raw const __ramdisk_end as usize;
+        let len = end.saturating_sub(start);
+        if let Some(ramdisk) = unsafe { RamDisk::from_raw_parts(start, len) } {
+            let sectors = ramdisk.capacity_sectors();
+            kprintln!(
+                "[RAMDISK] Attached embedded ramdisk at {:#x} ({} sectors, {} KiB)",
+                ramdisk.base_addr(),
+                sectors,
+                (sectors * SECTOR_SIZE as u64) / 1024
+            );
+            *ROOT_DISK.lock() = Some(Box::new(ramdisk));
+        } else {
+            kprintln!("[BLK] No VirtIO-blk or embedded RamDisk available.");
+        }
     }
 }
 

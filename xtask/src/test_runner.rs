@@ -17,34 +17,46 @@ struct QemuSession {
 }
 
 impl QemuSession {
-    fn spawn(root: &Path, kernel_elf: &Path, disk_img: &Path, smp: usize) -> Result<Self, String> {
+    fn spawn(
+        root: &Path,
+        kernel_elf: &Path,
+        disk_img: Option<&Path>,
+        smp: usize,
+    ) -> Result<Self, String> {
         let mut cmd = Command::new("qemu-system-aarch64");
-        cmd.current_dir(root)
-            .args([
-                "-machine",
-                "virt,gic-version=3",
-                "-cpu",
-                "cortex-a72",
-                "-smp",
-                &smp.to_string(),
-                "-display",
-                "none",
-                "-monitor",
-                "none",
-                "-serial",
-                "stdio",
+        cmd.current_dir(root).args([
+            "-machine",
+            "virt,gic-version=3",
+            "-cpu",
+            "cortex-a72",
+            "-smp",
+            &smp.to_string(),
+            "-display",
+            "none",
+            "-monitor",
+            "none",
+            "-serial",
+            "stdio",
+        ]);
+
+        if let Some(img) = disk_img {
+            cmd.args([
                 "-global",
                 "virtio-mmio.force-legacy=false",
                 "-drive",
-                &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),
+                &format!("file={},if=none,format=raw,id=hd0", img.display()),
                 "-device",
                 "virtio-blk-device,drive=hd0",
-                "-kernel",
-                kernel_elf.to_str().ok_or("Invalid kernel path")?,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            ]);
+        }
+
+        cmd.args([
+            "-kernel",
+            kernel_elf.to_str().ok_or("Invalid kernel path")?,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
 
         let mut child = cmd
             .spawn()
@@ -202,7 +214,7 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
     // =========================================================================
     println!("[test] Phase 1: SMP 4-core full regression");
     {
-        let mut qemu = QemuSession::spawn(root, kernel_elf, test_disk, 4)?;
+        let mut qemu = QemuSession::spawn(root, kernel_elf, Some(test_disk), 4)?;
         let boot_log = qemu.expect(PROMPT, Duration::from_secs(20))?;
         assert_contains("boot-smp", &boot_log, "4 CPU core(s) online")?;
         assert_contains("boot-fs", &boot_log, "Mounted LajiFS v3")?;
@@ -293,7 +305,7 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
     // =========================================================================
     println!("[test] Phase 2: Disk persistence & deletion across reboot");
     {
-        let mut qemu = QemuSession::spawn(root, kernel_elf, test_disk, 4)?;
+        let mut qemu = QemuSession::spawn(root, kernel_elf, Some(test_disk), 4)?;
         qemu.expect(PROMPT, Duration::from_secs(20))?;
 
         let out = qemu.run_cmd("cat /disk/persist.txt", Duration::from_secs(5))?;
@@ -312,19 +324,42 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
     }
 
     // =========================================================================
-    // Phase 3: 再次重启（单核 -smp 1）验证删除落盘 + 单核调度回归
+    // Phase 3: 再次重启（单核 -smp 1）验证删除落盘 + 单核调度回归 (M8 结项)
     // =========================================================================
     println!("[test] Phase 3: Deletion persistence & single-core (-smp 1) regression");
     {
-        let mut qemu = QemuSession::spawn(root, kernel_elf, test_disk, 1)?;
-        qemu.expect(PROMPT, Duration::from_secs(20))?;
+        let mut qemu = QemuSession::spawn(root, kernel_elf, Some(test_disk), 1)?;
+        let boot_log = qemu.expect(PROMPT, Duration::from_secs(20))?;
+        assert_contains("boot-smp1", &boot_log, "1 CPU core(s) online")?;
 
         let out = qemu.run_cmd("cat /disk/persist.txt", Duration::from_secs(5))?;
         assert_contains("persist-deleted", &out, "NotFound")?;
 
         let out = qemu.run_cmd("echo single_core_ok | upper", Duration::from_secs(10))?;
         assert_contains("smp1-pipe", &out, "SINGLE_CORE_OK")?;
-        pass("Deletion persisted across reboot + single-core (-smp 1) smoke test");
+        pass("Deletion persisted across reboot + single-core (-smp 1) online check");
+    }
+
+    // =========================================================================
+    // Phase 4: 无 VirtIO 磁盘单核启动，验证嵌入式 RamDisk + LajiFS v3 读写 (M8.5.1)
+    // =========================================================================
+    println!("[test] Phase 4: Single-core RamDisk boot without VirtIO-blk (M8.5.1)");
+    {
+        let mut qemu = QemuSession::spawn(root, kernel_elf, None, 1)?;
+        let boot_log = qemu.expect(PROMPT, Duration::from_secs(20))?;
+        assert_contains("ramdisk-smp1", &boot_log, "1 CPU core(s) online")?;
+        assert_contains("ramdisk-attach", &boot_log, "[RAMDISK] Attached embedded ramdisk")?;
+        assert_contains("ramdisk-fs", &boot_log, "Mounted LajiFS v3")?;
+
+        let _ = qemu.run_cmd("mkdir /disk/home", Duration::from_secs(10))?;
+        let _ = qemu.run_cmd("echo hello > /disk/home/input", Duration::from_secs(10))?;
+        let _ = qemu.run_cmd(
+            "cat /disk/home/input | upper > /disk/home/result",
+            Duration::from_secs(10),
+        )?;
+        let out = qemu.run_cmd("cat /disk/home/result", Duration::from_secs(5))?;
+        assert_contains("ramdisk-m6", &out, "HELLO")?;
+        pass("RamDisk boot without VirtIO disk (-smp 1) + M6 rw pipeline check");
     }
 
     let _ = fs::remove_file(test_disk);

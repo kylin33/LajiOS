@@ -54,6 +54,15 @@ fn encode_dirent(out: &mut [u8], inode_id: u32, kind: u8, name: &str) {
 }
 
 pub fn build_disk_image(out_path: &Path, entries: &[(&str, PathBuf)]) -> Result<(), String> {
+    build_disk_image_sized(out_path, entries, 1024, 2048)
+}
+
+pub fn build_disk_image_sized(
+    out_path: &Path,
+    entries: &[(&str, PathBuf)],
+    extra_free_blocks: u32,
+    min_total_blocks: u32,
+) -> Result<(), String> {
     // Inode 0 保留给根目录
     if entries.len() + 1 > MAX_INODES {
         return Err(format!("Too many files (max {})", MAX_INODES - 1));
@@ -177,7 +186,7 @@ pub fn build_disk_image(out_path: &Path, entries: &[(&str, PathBuf)]) -> Result<
         0,
     );
 
-    let total_blocks = (next_block + 1024).max(2048);
+    let total_blocks = (next_block + extra_free_blocks).max(min_total_blocks);
     if total_blocks as usize > MAX_DISK_BLOCKS {
         return Err("Disk image exceeds 128 MiB bitmap limit".to_string());
     }

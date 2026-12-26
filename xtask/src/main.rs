@@ -39,6 +39,7 @@ const DISK_FILES: &[(&str, &str)] = &[
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let release = args.iter().any(|a| a == "--release");
+    let ramdisk_mode = args.iter().any(|a| a == "--ramdisk");
     let cmd = args
         .iter()
         .find(|a| !a.starts_with('-'))
@@ -47,11 +48,11 @@ fn main() {
 
     let root = workspace_root();
     let res = match cmd {
-        "run" => run_os(&root, release),
+        "run" => run_os(&root, release, ramdisk_mode),
         "build" => build_all(&root, release),
         "disk" => build_disk(&root, release),
         "clean" => clean(&root),
-        "boot" => boot_only(&root, release),
+        "boot" => boot_only(&root, release, ramdisk_mode),
         "test" => run_tests(&root, release),
         _ => {
             print_help();
@@ -115,18 +116,41 @@ fn build_packages(root: &Path, packages: &[&str], release: bool) -> Result<(), S
     run_cmd(&mut cmd)
 }
 
+fn user_disk_entries(root: &Path, release: bool) -> Vec<(&'static str, PathBuf)> {
+    let out_dir = target_dir(root, release);
+    DISK_FILES
+        .iter()
+        .map(|&(disk_name, bin_name)| (disk_name, out_dir.join(bin_name)))
+        .collect()
+}
+
 fn pack_disk_to(root: &Path, out_path: &Path, release: bool) -> Result<(), String> {
     println!("[xtask] Building user apps...");
     build_packages(root, USER_PACKAGES, release)?;
 
-    let out_dir = target_dir(root, release);
-    let entries: Vec<(&str, PathBuf)> = DISK_FILES
-        .iter()
-        .map(|&(disk_name, bin_name)| (disk_name, out_dir.join(bin_name)))
-        .collect();
-
+    let entries = user_disk_entries(root, release);
     println!("[xtask] Packing {}...", out_path.display());
     mkfs::build_disk_image(out_path, &entries)
+}
+
+fn pack_ramdisk(root: &Path, release: bool) -> Result<PathBuf, String> {
+    let ramdisk_path = root.join("target").join("ramdisk.img");
+    let entries = user_disk_entries(root, release);
+    println!("[xtask] Packing compact RamDisk {}...", ramdisk_path.display());
+    mkfs::build_disk_image_sized(&ramdisk_path, &entries, 128, 256)?;
+    Ok(ramdisk_path)
+}
+
+fn build_kernel(root: &Path, ramdisk_path: &Path, release: bool) -> Result<(), String> {
+    println!("[xtask] Building kernel (embedded RamDisk)...");
+    let mut cmd = Command::new(cargo_bin());
+    cmd.current_dir(root)
+        .env("LAJIOS_RAMDISK_IMG", ramdisk_path)
+        .args(["build", "--target", TARGET, "-p", "lajios-kernel"]);
+    if release {
+        cmd.arg("--release");
+    }
+    run_cmd(&mut cmd)
 }
 
 fn build_disk(root: &Path, release: bool) -> Result<(), String> {
@@ -136,9 +160,8 @@ fn build_disk(root: &Path, release: bool) -> Result<(), String> {
 fn run_tests(root: &Path, release: bool) -> Result<(), String> {
     let test_disk = root.join("target").join("test-disk.img");
     pack_disk_to(root, &test_disk, release)?;
-
-    println!("[xtask] Building kernel...");
-    build_packages(root, &["lajios-kernel"], release)?;
+    let ramdisk = pack_ramdisk(root, release)?;
+    build_kernel(root, &ramdisk, release)?;
 
     let kernel_elf = target_dir(root, release).join("lajios-kernel");
     test_runner::run_suite(root, &kernel_elf, &test_disk)
@@ -146,13 +169,13 @@ fn run_tests(root: &Path, release: bool) -> Result<(), String> {
 
 fn build_all(root: &Path, release: bool) -> Result<(), String> {
     build_disk(root, release)?;
-    println!("[xtask] Building kernel...");
-    build_packages(root, &["lajios-kernel"], release)
+    let ramdisk = pack_ramdisk(root, release)?;
+    build_kernel(root, &ramdisk, release)
 }
 
-fn run_os(root: &Path, release: bool) -> Result<(), String> {
+fn run_os(root: &Path, release: bool, ramdisk_mode: bool) -> Result<(), String> {
     build_all(root, release)?;
-    boot_only(root, release)
+    boot_only(root, release, ramdisk_mode)
 }
 
 fn clean(root: &Path) -> Result<(), String> {
@@ -165,22 +188,32 @@ fn clean(root: &Path) -> Result<(), String> {
     run_cmd(&mut cmd)
 }
 
-fn boot_only(root: &Path, release: bool) -> Result<(), String> {
+fn boot_only(root: &Path, release: bool, ramdisk_mode: bool) -> Result<(), String> {
     let kernel_elf = target_dir(root, release).join("lajios-kernel");
-    let disk_img = root.join("disk.img");
-    if !disk_img.exists() {
-        return Err("disk.img not found, run `cargo xtask run` first".to_string());
-    }
-    println!("[xtask] Booting QEMU with existing disk.img...");
     let mut qemu = Command::new("qemu-system-aarch64");
     qemu.current_dir(root).args([
         "-machine", "virt,gic-version=3",
         "-cpu", "cortex-a72",
-        "-smp", "4",
+        "-smp", if ramdisk_mode { "1" } else { "4" },
         "-nographic",
-        "-global", "virtio-mmio.force-legacy=false",
-        "-drive", &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),
-        "-device", "virtio-blk-device,drive=hd0",
+    ]);
+
+    if ramdisk_mode {
+        println!("[xtask] Booting QEMU in single-core RamDisk mode (no VirtIO disk)...");
+    } else {
+        let disk_img = root.join("disk.img");
+        if !disk_img.exists() {
+            return Err("disk.img not found, run `cargo xtask run` first".to_string());
+        }
+        println!("[xtask] Booting QEMU with existing disk.img...");
+        qemu.args([
+            "-global", "virtio-mmio.force-legacy=false",
+            "-drive", &format!("file={},if=none,format=raw,id=hd0", disk_img.display()),
+            "-device", "virtio-blk-device,drive=hd0",
+        ]);
+    }
+
+    qemu.args([
         "-kernel", kernel_elf.to_str().ok_or("Invalid kernel path")?,
     ]);
     run_cmd(&mut qemu)
