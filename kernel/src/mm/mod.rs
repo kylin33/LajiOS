@@ -23,7 +23,8 @@ unsafe extern "C" {
     static _kernel_end: u8;
 }
 
-pub fn init() {
+pub fn init(dtb_pa: usize) {
+    let board = crate::board::current();
     let text_start = &raw const _text_start as usize;
     let text_end = &raw const _text_end as usize;
     let rodata_start = &raw const _rodata_start as usize;
@@ -31,33 +32,45 @@ pub fn init() {
     let data_start = &raw const _data_start as usize;
     let kernel_end = &raw const _kernel_end as usize;
 
-    // 1. 初始化物理页帧分配器：[_kernel_end, RAM_END)
-    frame::init(PhysAddr::new(kernel_end), PhysAddr::new(RAM_END));
+    // 若 DTB 位于内核末尾到 ram_end 之间，将页帧池上界截断在 DTB 之前防止覆盖
+    let dtb_size = lajios_drivers::dtb::read_total_size(dtb_pa).unwrap_or(0);
+    let mut frame_end = board.ram_end;
+    if dtb_size > 0 && dtb_pa >= kernel_end && dtb_pa < frame_end {
+        frame_end = dtb_pa & !(PAGE_SIZE - 1);
+    }
+
+    // 1. 初始化物理页帧分配器（MMU 开启前仅主核单线程执行）
+    frame::init(PhysAddr::new(kernel_end), PhysAddr::new(frame_end));
 
     // 2. 分配 L0 根页表
     let l0_pa = frame::alloc_frame().expect("OOM allocating L0 page table");
     let root = unsafe { &mut *(l0_pa.as_usize() as *mut PageTable) };
-    
-    // 映射 QEMU 传入的 DTB 设备树区域（只读不可执行）
-    identity_map_range(root, 0x4000_0000, text_start, FLAGS_KERNEL_RODATA, frame::alloc_frame);
 
-    // 3. 按 W^X 权限映射内核各段与剩余物理内存
+    // 3. 映射 DTB 区域（若有效）
+    if dtb_size > 0 {
+        let dtb_start = dtb_pa & !(PAGE_SIZE - 1);
+        let dtb_end = (dtb_pa + dtb_size + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        identity_map_range(root, dtb_start, dtb_end, FLAGS_KERNEL_RODATA, frame::alloc_frame);
+    }
+
+    // 4. 按 W^X 权限映射内核各段与可用物理内存
     identity_map_range(root, text_start, text_end, FLAGS_KERNEL_CODE, frame::alloc_frame);
     identity_map_range(root, rodata_start, rodata_end, FLAGS_KERNEL_RODATA, frame::alloc_frame);
-    identity_map_range(root, data_start, RAM_END, FLAGS_KERNEL_DATA, frame::alloc_frame);
+    identity_map_range(root, data_start, frame_end, FLAGS_KERNEL_DATA, frame::alloc_frame);
 
-    // 4. 映射外设 MMIO (Device-nGnRnE)：GICD / GICR(Core 0) / PL011 UART
-    identity_map_range(root, 0x0800_0000, 0x0801_0000, FLAGS_DEVICE, frame::alloc_frame);
-    identity_map_range(root, 0x080A_0000, 0x081A_0000, FLAGS_DEVICE, frame::alloc_frame);
-    identity_map_range(root, 0x0900_0000, 0x0900_1000, FLAGS_DEVICE, frame::alloc_frame);
-    identity_map_range(root, 0x0a00_0000, 0x0a00_4000, FLAGS_DEVICE, frame::alloc_frame);
+    // 5. 映射板级外设 MMIO (Device-nGnRnE)
+    for r in board.mmio_regions {
+        identity_map_range(root, r.start, r.end, FLAGS_DEVICE, frame::alloc_frame);
+    }
 
-    // 5. 开启 MMU 与 Cache
+    // 6. 开启 MMU 与 Cache
     *KERNEL_L0.lock() = Some(l0_pa);
+    crate::early_println!("[BOOT] Enabling MMU (L0={:#x}, RAM_END={:#x})...", l0_pa.as_usize(), frame_end);
     mmu::enable(l0_pa);
+    crate::console::init_locked(board.uart_base);
     kprintln!("MMU and Caches enabled (L0={:#x})!", l0_pa.as_usize());
 
-    // 6. 分配 4 MiB (1024 页) 连续物理内存作为内核堆
+    // 7. 分配 4 MiB (1024 页) 连续物理内存作为内核堆
     const HEAP_PAGES: usize = 1024;
     const HEAP_SIZE: usize = HEAP_PAGES * PAGE_SIZE;
     let heap_start = frame::alloc_contiguous(HEAP_PAGES)

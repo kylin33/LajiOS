@@ -211,6 +211,7 @@ pub fn init_user_root(user_l0_pa: PhysAddr, user_l1_pa: PhysAddr, kernel_l0_pa: 
 
         user_l1.entries[0] = kernel_l1.entries[0];
         user_l1.entries[1] = kernel_l1.entries[1];
+        user_l1.entries[65] = kernel_l1.entries[65];
         user_l0.entries[0] = PageTableEntry::new_table(user_l1_pa);
     }
 }

@@ -5,7 +5,7 @@ use crate::kprintln;
 
 pub fn init() {
     let addr = hal_aarch64::trap::init();
-    kprintln!("Exception vectors installed at {:#x}", addr);
+    crate::early_println!("Exception vectors installed at {:#x}", addr);
 }
 
 #[unsafe(no_mangle)]

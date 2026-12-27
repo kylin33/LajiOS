@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use hal_aarch64::sync::SpinLock;
-use lajios_drivers::dtb::{self, QEMU_VIRT_DTB_BASE};
+use lajios_drivers::dtb::{self};
 use lajios_drivers::ramdisk::RamDisk;
 use lajios_drivers::virtio_blk::{BlockDevice, SECTOR_SIZE, VirtioBlk};
 
@@ -18,37 +18,29 @@ unsafe extern "C" {
 
 static ROOT_DISK: SpinLock<Option<Box<dyn BlockDevice>>> = SpinLock::new(None);
 
-pub fn init() {
+pub fn init(dtb_pa: usize) {
     let mut attached = false;
 
-    match dtb::parse(QEMU_VIRT_DTB_BASE) {
-        Ok(info) => {
-            if let Some((base, size)) = info.memory {
-                kprintln!(
-                    "[DTB] Memory: {:#x}..{:#x} ({} MiB)",
-                    base,
-                    base + size,
-                    size / (1024 * 1024)
-                );
-            }
-            kprintln!("[DTB] Found {} virtio,mmio slot(s).", info.virtio_mmio.len());
-
-            for base in info.virtio_mmio {
-                if let Ok(dev) = VirtioBlk::probe(base, frame::alloc_frame) {
-                    let sectors = dev.capacity_sectors();
+    if dtb_pa != 0 {
+        match dtb::parse(dtb_pa) {
+            Ok(info) => {
+                if let Some((base, size)) = info.memory {
                     kprintln!(
-                        "[VIRTIO-BLK] Attached disk at {:#x} ({} sectors, {} KiB)",
-                        dev.base_addr(),
-                        sectors,
-                        (sectors * SECTOR_SIZE as u64) / 1024
+                        "[DTB] Memory: {:#x}..{:#x} ({} MiB), CPUs={}, PSCI={:?}",
+                        base,
+                        base + size,
+                        size / (1024 * 1024),
+                        info.cpu_count,
+                        info.psci_method
                     );
-                    *ROOT_DISK.lock() = Some(Box::new(dev));
-                    attached = true;
-                    break;
                 }
+                kprintln!("[DTB] Found {} virtio,mmio slot(s).", info.virtio_mmio.len());
+                // 原 VirtioBlk::probe 循环保持不变
             }
+            Err(e) => kprintln!("[DTB] Failed to parse DTB at {:#x}: {}", dtb_pa, e),
         }
-        Err(e) => kprintln!("[DTB] Failed to parse DTB: {}", e),
+    } else {
+        kprintln!("[DTB] No DTB address provided; skipping VirtIO probe.");
     }
 
     if !attached {

@@ -3,10 +3,21 @@ use core::fmt::{self, Write};
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal_aarch64::sync::SpinLock;
 
 pub const PL011_BASE: usize = 0x0900_0000;
+static UART_BASE: AtomicUsize = AtomicUsize::new(PL011_BASE);
+
+pub fn set_base(base: usize) {
+    UART_BASE.store(base, Ordering::Release);
+}
+
+#[inline]
+pub fn base() -> usize {
+    UART_BASE.load(Ordering::Acquire)
+}
 
 const UART_DR: usize = 0x00;
 const UART_FR: usize = 0x18;
@@ -34,6 +45,10 @@ impl Pl011Uart {
             while (fr.read_volatile() & FR_TXFF) != 0 {}
             dr.write_volatile(byte as u32);
         }
+    }
+
+    pub fn set_base(&mut self, base: usize) {
+        self.base = base;
     }
 }
 
@@ -65,21 +80,20 @@ impl RxState {
 
 static RX_STATE: SpinLock<RxState> = SpinLock::new(RxState::new());
 
-/// 开启 PL011 接收与接收超时中断
 pub fn init_rx_irq() {
+    let base = base();
     unsafe {
-        // 确保 UART 使能且 TX/RX 均开启 (UARTEN | TXE | RXE)
-        ((PL011_BASE + UART_CR) as *mut u32).write_volatile((1 << 0) | (1 << 8) | (1 << 9));
-        // 清除残留中断标志并开启 RX/RT 中断掩码
-        ((PL011_BASE + UART_ICR) as *mut u32).write_volatile(INT_RX_AND_RT);
-        ((PL011_BASE + UART_IMSC) as *mut u32).write_volatile(INT_RX_AND_RT);
+        ((base + UART_CR) as *mut u32).write_volatile((1 << 0) | (1 << 8) | (1 << 9));
+        ((base + UART_ICR) as *mut u32).write_volatile(INT_RX_AND_RT);
+        ((base + UART_IMSC) as *mut u32).write_volatile(INT_RX_AND_RT);
     }
 }
 
 pub fn handle_irq() {
-    let fr = (PL011_BASE + UART_FR) as *const u32;
-    let dr = (PL011_BASE + UART_DR) as *const u32;
-    let icr = (PL011_BASE + UART_ICR) as *mut u32;
+    let base = base();
+    let fr = (base + UART_FR) as *const u32;
+    let dr = (base + UART_DR) as *const u32;
+    let icr = (base + UART_ICR) as *mut u32;
 
     let waker = {
         let mut rx = RX_STATE.lock();

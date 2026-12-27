@@ -7,3 +7,9 @@ edition = "2024"
 hal-aarch64 = { path = "../crates/hal-aarch64" }
 lajios-abi = { path = "../crates/lajios-abi" }
 lajios-drivers = { path = "../crates/drivers" }
+
+[features]
+default = ["board-qemu"]
+board-qemu = []
+board-rpi5 = ["single-core"]
+single-core = []

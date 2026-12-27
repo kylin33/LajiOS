@@ -10,9 +10,29 @@ const FDT_END: u32 = 9;
 /// QEMU virt 默认 DTB 物理基址
 pub const QEMU_VIRT_DTB_BASE: usize = 0x4000_0000;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PsciMethod {
+    Hvc,
+    Smc,
+}
+
+/// 在开启 MMU/内核堆前调用：仅校验魔数并读取 DTB 总长度
+pub fn read_total_size(dtb_addr: usize) -> Option<usize> {
+    if dtb_addr == 0 {
+        return None;
+    }
+    let header = unsafe { core::slice::from_raw_parts(dtb_addr as *const u8, 8) };
+    if read_be_u32(header, 0) != Some(FDT_MAGIC) {
+        return None;
+    }
+    Some(read_be_u32(header, 4)? as usize)
+}
+
 pub struct DeviceTreeInfo {
     pub memory: Option<(u64, u64)>,
     pub virtio_mmio: Vec<usize>,
+    pub cpu_count: usize,
+    pub psci_method: Option<PsciMethod>,
 }
 
 fn read_be_u32(buf: &[u8], off: usize) -> Option<u32> {
@@ -59,12 +79,15 @@ pub fn parse(dtb_addr: usize) -> Result<DeviceTreeInfo, &'static str> {
     let mut info = DeviceTreeInfo {
         memory: None,
         virtio_mmio: Vec::new(),
+        cpu_count: 0,
+        psci_method: None,
     };
 
     let mut pos = 0;
     let mut is_memory_node = false;
     let mut is_virtio_mmio = false;
     let mut node_reg: Option<(u64, u64)> = None;
+    let mut is_psci_node = false;
 
     while pos + 4 <= structs.len() {
         let token = read_be_u32(structs, pos).unwrap();
@@ -77,6 +100,7 @@ pub fn parse(dtb_addr: usize) -> Result<DeviceTreeInfo, &'static str> {
                 is_memory_node = name.starts_with("memory@") || name == "memory";
                 is_virtio_mmio = false;
                 node_reg = None;
+                is_psci_node = name == "psci";
             }
             FDT_END_NODE => {
                 if is_memory_node {
@@ -91,6 +115,7 @@ pub fn parse(dtb_addr: usize) -> Result<DeviceTreeInfo, &'static str> {
                 is_memory_node = false;
                 is_virtio_mmio = false;
                 node_reg = None;
+                is_psci_node = false;
             }
             FDT_PROP => {
                 let val_len = read_be_u32(structs, pos).ok_or("Truncated prop len")? as usize;
@@ -109,11 +134,16 @@ pub fn parse(dtb_addr: usize) -> Result<DeviceTreeInfo, &'static str> {
                                 }
                             }
                         }
-                        "device_type" => {
-                            if read_cstr(val, 0) == Some("memory") {
-                                is_memory_node = true;
-                            }
-                        }
+                        "device_type" => match read_cstr(val, 0) {
+                            Some("memory") => is_memory_node = true,
+                            Some("cpu") => info.cpu_count += 1,
+                            _ => {}
+                        },
+                        "method" if is_psci_node => match read_cstr(val, 0) {
+                            Some("hvc") => info.psci_method = Some(PsciMethod::Hvc),
+                            Some("smc") => info.psci_method = Some(PsciMethod::Smc),
+                            _ => {}
+                        },
                         "reg" if val.len() >= 16 => {
                             let base = read_be_u64(val, 0).unwrap();
                             let size = read_be_u64(val, 8).unwrap();
