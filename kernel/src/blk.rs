@@ -36,6 +36,20 @@ pub fn init(dtb_pa: usize) {
                 }
                 kprintln!("[DTB] Found {} virtio,mmio slot(s).", info.virtio_mmio.len());
                 // 原 VirtioBlk::probe 循环保持不变
+                for base in info.virtio_mmio {
+                    if let Ok(dev) = VirtioBlk::probe(base, frame::alloc_frame) {
+                        let sectors = dev.capacity_sectors();
+                        kprintln!(
+                            "[VIRTIO-BLK] Attached disk at {:#x} ({} sectors, {} KiB)",
+                            dev.base_addr(),
+                            sectors,
+                            (sectors * SECTOR_SIZE as u64) / 1024
+                        );
+                        *ROOT_DISK.lock() = Some(Box::new(dev));
+                        attached = true;
+                        break;
+                    }
+                }
             }
             Err(e) => kprintln!("[DTB] Failed to parse DTB at {:#x}: {}", dtb_pa, e),
         }

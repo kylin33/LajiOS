@@ -218,6 +218,7 @@ pub fn run_suite(root: &Path, kernel_elf: &Path, test_disk: &Path) -> Result<(),
         let boot_log = qemu.expect(PROMPT, Duration::from_secs(20))?;
         assert_contains("boot-smp", &boot_log, "4 CPU core(s) online")?;
         assert_contains("boot-fs", &boot_log, "Mounted LajiFS v3")?;
+        assert_contains("boot-virtio", &boot_log, "[VIRTIO-BLK] Attached disk")?;
         pass("Boot 4 cores + LajiFS v3 mount + PID 1 init -> EL0 shell");
 
         let mem_before = qemu.run_cmd("mem", Duration::from_secs(5))?;
