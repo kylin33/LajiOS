@@ -54,6 +54,7 @@ fn main() {
         "clean" => clean(&root),
         "boot" => boot_only(&root, release, ramdisk_mode),
         "test" => run_tests(&root, release),
+        "rpi5" => build_rpi5(&root, release),
         _ => {
             print_help();
             Ok(())
@@ -75,6 +76,7 @@ fn print_help() {
     println!("  clean   Clean build artifacts and disk.img");
     println!("  boot    Build kernel and launch QEMU");
     println!("  test    Run tests");
+    println!("  rpi5    Build Raspberry Pi 5 raw image (target/rpi5/kernel_2712.img)");
 }
 
 fn workspace_root() -> PathBuf {
@@ -217,4 +219,64 @@ fn boot_only(root: &Path, release: bool, ramdisk_mode: bool) -> Result<(), Strin
         "-kernel", kernel_elf.to_str().ok_or("Invalid kernel path")?,
     ]);
     run_cmd(&mut qemu)
+}
+
+fn find_objcopy() -> Result<&'static str, String> {
+    for tool in ["rust-objcopy", "llvm-objcopy", "aarch64-linux-gnu-objcopy"] {
+        if Command::new(tool)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Ok(tool);
+        }
+    }
+    Err("No objcopy found. Install cargo-binutils (`cargo install cargo-binutils && rustup component add llvm-tools`) or `sudo apt install llvm`.".to_string())
+}
+
+fn build_rpi5(root: &Path, release: bool) -> Result<(), String> {
+    println!("[xtask] Building user apps for Raspberry Pi 5...");
+    build_packages(root, USER_PACKAGES, release)?;
+
+    let ramdisk = pack_ramdisk(root, release)?;
+
+    println!("[xtask] Building lajios-kernel (board-rpi5, embedded RamDisk)...");
+    let mut cmd = Command::new(cargo_bin());
+    cmd.current_dir(root)
+        .env("LAJIOS_RAMDISK_IMG", &ramdisk)
+        .args([
+            "build",
+            "--target",
+            TARGET,
+            "-p",
+            "lajios-kernel",
+            "--no-default-features",
+            "--features",
+            "board-rpi5",
+        ]);
+    if release {
+        cmd.arg("--release");
+    }
+    run_cmd(&mut cmd)?;
+
+    let kernel_elf = target_dir(root, release).join("lajios-kernel");
+    let out_dir = root.join("target").join("rpi5");
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let out_img = out_dir.join("kernel_2712.img");
+
+    let objcopy = find_objcopy()?;
+    println!("[xtask] Converting ELF -> {} using {}...", out_img.display(), objcopy);
+    let mut oc = Command::new(objcopy);
+    oc.args(["-O", "binary"])
+        .arg(&kernel_elf)
+        .arg(&out_img);
+    run_cmd(&mut oc)?;
+
+    let size_kib = fs::metadata(&out_img).map(|m| m.len() / 1024).unwrap_or(0);
+    println!(
+        "[xtask] Ready: {} ({} KiB). Copy it to your Raspberry Pi 5 FAT32 boot partition.",
+        out_img.display(),
+        size_kib
+    );
+    Ok(())
 }

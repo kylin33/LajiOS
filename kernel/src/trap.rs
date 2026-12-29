@@ -46,7 +46,7 @@ extern "C" fn handle_irq_exception(_frame: &mut TrapFrame) {
                 }
                 need_resched = true;
             }
-            gic::UART_IRQ_ID => {
+            id if id == gic::uart_irq_id() => {
                 pl011::handle_irq();
                 crate::vfs::notify_console_rx();
                 if cpu_id == 0 {

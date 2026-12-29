@@ -50,7 +50,7 @@ pub extern "C" fn rust_main(boot_dtb_pa: usize, boot_el: u64) -> ! {
     fs::init();
     task::init();
     smp::init_primary();
-    gic::init();
+    gic::init(board.gic);
     pl011::init_rx_irq();
     let freq = timer::init();
 

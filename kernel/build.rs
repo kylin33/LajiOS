@@ -4,8 +4,13 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-    println!("cargo:rerun-if-changed={manifest_dir}/linker.ld");
-    println!("cargo:rustc-link-arg-bins=-T{manifest_dir}/linker.ld");
+    let linker_script = if env::var_os("CARGO_FEATURE_BOARD_RPI5").is_some() {
+        "linker-rpi5.ld"
+    } else {
+        "linker.ld"
+    };
+    println!("cargo:rerun-if-changed={manifest_dir}/{linker_script}");
+    println!("cargo:rustc-link-arg-bins=-T{manifest_dir}/{linker_script}");
     println!("cargo:rerun-if-env-changed=LAJIOS_RAMDISK_IMG");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
